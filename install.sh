@@ -36,11 +36,15 @@ echo "6. Inisialisasi bot.py & database lokal SQLite (data/kiibot_ketengan.db)..
 python3 build_bot.py
 python3 -c "from database.database_ketengan.crud_ketengan import db; print('   ✅ Database Ketengan siap!')"
 
-echo "7. Setup Firewall UFW (SSH allowed)..."
-sudo ufw default deny incoming
-sudo ufw default allow outgoing
-sudo ufw allow ssh
-sudo ufw --force enable
+echo "7. Setup Firewall UFW (opsional — aktifkan manual dengan ENABLE_UFW=1 agar aman di NAT/custom SSH port)..."
+if [ "${ENABLE_UFW:-0}" = "1" ]; then
+    sudo ufw default deny incoming
+    sudo ufw default allow outgoing
+    sudo ufw allow ssh
+    sudo ufw --force enable
+else
+    echo "   ℹ️  UFW dilewati otomatis (aman untuk NAT VPS & port SSH custom seperti 22900)."
+fi
 
 chmod +x start.sh backup.sh setup_services.sh
 
