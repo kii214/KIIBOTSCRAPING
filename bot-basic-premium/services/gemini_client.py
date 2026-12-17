@@ -205,7 +205,7 @@ def call_gemini(
             # Ambil key berikutnya
             next_idx = _get_next_key_index(current_idx)
             if next_idx is None or next_idx in tried_indices:
-                logger.error(f"[GeminiClient] Tidak ada key lain yang tersisa. Semua sudah dicoba.")
+                logger.error("[GeminiClient] Tidak ada key lain yang tersisa. Semua sudah dicoba.")
                 break
 
             logger.info(f"[GeminiClient] Rotasi ke {_key_label(next_idx)}...")

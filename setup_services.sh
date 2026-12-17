@@ -36,9 +36,9 @@ for bot_type in "${SERVICES[@]}"; do
 
     cat <<EOF | sudo tee $SERVICE_FILE > /dev/null
 [Unit]
-Description=Scraper Bot - ${bot_type^^}
-After=network.target mariadb.service
-Requires=mariadb.service
+Description=KIIBOT Scraper Bot - ${bot_type^^}
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple

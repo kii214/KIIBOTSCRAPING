@@ -558,9 +558,9 @@ async def recv_keyword(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if platform == "twitter":
         await update.effective_message.reply_text(
-            f"📅 *Periode Pengambilan Data*\n\n"
-            f"Berapa tahun ke belakang? (0 = semua waktu, maks 5)\n"
-            f"Masukkan angka (0-5):",
+            "📅 *Periode Pengambilan Data*\n\n"
+            "Berapa tahun ke belakang? (0 = semua waktu, maks 5)\n"
+            "Masukkan angka (0-5):",
             parse_mode="Markdown"
         )
         return STATE_YEARS_BACK
@@ -844,9 +844,9 @@ async def recv_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return ConversationHandler.END
 
     await query.edit_message_text(
-        f"⏳ Sedang memproses scraping di background...\n\n"
-        f"Anda dapat menutup percakapan ini. Bot akan mengirimkan file hasil scraping dan laporan (jika ada) saat selesai.\n"
-        f"Proses ini bisa memakan waktu 1-5 menit."
+        "⏳ Sedang memproses scraping di background...\n\n"
+        "Anda dapat menutup percakapan ini. Bot akan mengirimkan file hasil scraping dan laporan (jika ada) saat selesai.\n"
+        "Proses ini bisa memakan waktu 1-5 menit."
     )
 
     # Spawn background task menggunakan PTB API resmi (v20+)
@@ -867,7 +867,7 @@ async def _run_scrape_and_send(bot, uid, user_data):
     exec_yes   = user_data.get("exec_yes", False)
     lang       = user_data.get("lang", "id")
 
-    loop = asyncio.get_event_loop()
+    loop = asyncio.get_running_loop()
     try:
         result = await loop.run_in_executor(
             None, _run_scraping, platform, keywords, limit, scrape_type, years_back, str(uid)
@@ -1257,8 +1257,6 @@ async def remove_user(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ─────────────────────────────────────────────────────────────────────────────
 # GLOBAL ERROR HANDLER
 # ─────────────────────────────────────────────────────────────────────────────
-import traceback
-import html
 
 async def global_error_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     error = context.error
@@ -1530,7 +1528,7 @@ def main():
     # Register error handler
     app.add_error_handler(global_error_handler)
 
-    print(f"🚀 Bot Basic/Premium aktif — polling...")
+    print("🚀 Bot Basic/Premium aktif — polling...")
     app.run_polling(
         allowed_updates=Update.ALL_TYPES,
         drop_pending_updates=True,   # Buang update lama saat restart

@@ -7,7 +7,6 @@ Mendukung multi-turn conversation dengan Gemini API.
 import google.generativeai as genai
 import config
 import logging
-import time
 from services.gemini_client import call_gemini, get_status as gemini_status
 
 logger = logging.getLogger("ai_responder")

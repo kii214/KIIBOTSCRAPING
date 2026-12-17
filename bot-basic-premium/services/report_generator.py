@@ -46,7 +46,7 @@ def safe_text(s):
     s = s.replace('➢', '*').replace('▪', '*').replace('✓', '*').replace('✔', '*')
     try:
         return s.encode("latin-1", "replace").decode("latin-1")
-    except Exception as e:
+    except Exception:
         return s.encode("ascii", "replace").decode("ascii")
 
 def normalize_df(df):

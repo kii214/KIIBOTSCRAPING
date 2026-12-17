@@ -1,6 +1,7 @@
 [Unit]
 Description=Bot CS Basic/Premium - Customer Service AI
-After=network.target mariadb.service redis.service bot-basic-premium.service
+After=network-online.target bot-basic-premium.service
+Wants=network-online.target
 
 [Service]
 Type=simple

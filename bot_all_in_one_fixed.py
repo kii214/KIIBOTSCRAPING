@@ -1963,7 +1963,7 @@ async def _show_harga_token(message, user_id, username="", bot_type="tiktok"):
         f"🔒 Token ini *HANYA* berlaku di bot *{bot_lbl}*",
         "",
         "═══════════════════════════════",
-        "🪙 *1. PAKE Pay--Per-Use (PPU)*",
+        "🪙 *1. PAKET Pay-Per-Use (PPU)*",
         "_Tidak ada minimum pembelian — beli sesuai kebutuhan_",
         f"  • 1 Token = {rp(50_000)} = {DATA_PER_TOKEN} data",
         "_Layanan: Respon standar Warung OSINT_",

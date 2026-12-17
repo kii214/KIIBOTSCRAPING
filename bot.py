@@ -1985,7 +1985,7 @@ async def _show_harga_token(message, user_id, username="", bot_type="tiktok"):
         "═══════════════════════════════",
         f"📌 *Ketentuan:*",
         f"  • Token hanya berlaku di platform yang dibeli",
-        f"  • Paket Pay-Per-Use (PPU) : tidak ada minimum pembelian",
+        f"  • Paket PAY PER USE : tidak ada minimum pembelian",
         f"  • Token tidak kadaluarsa",
         "───────────────────────────────",
         f"🆔 User ID: `{user_id}`",
@@ -2441,23 +2441,48 @@ async def cmd_set_premium(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except: ok = False; msg = "User ID tidak valid."
     await update.message.reply_text(f"{'✅' if ok else '❌'} {msg}")
 
+def escape_md(text):
+    if not text: return "-"
+    return str(text).replace("_", "\\_").replace("*", "\\*").replace("[", "\\[").replace("`", "\\`")
+
 async def cmd_list_users(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id not in ADMIN_IDS: await update.message.reply_text("⛔ Admin only."); return
     if update.effective_chat.type != "private" and _get_bot_type(context) != "news": return
+    
     d = list_all_users()
     if not d: await update.message.reply_text("📭 Belum ada user."); return
+    
     premium_count = sum(1 for u in d.values() if u.get("role") == "premium")
     trial_count   = sum(1 for u in d.values() if u.get("package") == "trial")
-    lines = [f"👥 *Daftar User ({len(d)} total | 💎{premium_count} premium | ⚡{trial_count} trial):*\n"]
+    
+    import html
+    lines = [f"👥 <b>Daftar User ({len(d)} total | 💎{premium_count} premium | ⚡{trial_count} trial):</b>\n"]
+    
     for uid, info in d.items():
         icon  = "💎" if info.get("role") == "premium" else "🆓"
         pkg   = " ⚡" if info.get("package") == "trial" else ""
-        uname = f"@{info['username']}" if info.get("username") else "-"
+        
+        # Aman dari karakter aneh menggunakan HTML escape
+        raw_uname = info.get("username")
+        if raw_uname and raw_uname != "-":
+            uname = f"@{html.escape(str(raw_uname))}"
+        else:
+            uname = "-"
+            
         tp = get_all_platform_tokens(info)
         tp_str = " | ".join(f"{p[:2].upper()}:{tp.get(p,0)}" for p in PLATFORM_KEYS if tp.get(p,0) > 0) or "0 token"
-        lines.append(f"{icon}{pkg} `{uid}` {uname} | {tp_str}\n")
-    text = "".join(lines)
-    for i in range(0, len(text), 4000): await update.message.reply_text(text[i:i+4000], parse_mode=ParseMode.MARKDOWN)
+        
+        lines.append(f"{icon}{pkg} <code>{uid}</code> {uname} | {tp_str}\n")
+    
+    current_chunk = ""
+    for line in lines:
+        if len(current_chunk) + len(line) > 3800:
+            await update.message.reply_text(current_chunk, parse_mode=ParseMode.HTML)
+            current_chunk = ""
+        current_chunk += line
+        
+    if current_chunk:
+        await update.message.reply_text(current_chunk, parse_mode=ParseMode.HTML)
 
 async def cmd_reset_token(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id not in ADMIN_IDS: await update.message.reply_text("⛔ Admin only."); return
@@ -2501,11 +2526,19 @@ async def cmd_start_logs(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not logs: await update.message.reply_text("📭 Belum ada log /start."); return
     lines = ["📋 *Log /start (30 Terbaru):*\n"]
     for i, l in enumerate(logs, 1):
-        uname = f"@{l.get('username','')}" if l.get("username") else l.get("first_name", "-")
+        uname = escape_md(l.get("username", ""))
+        uname = f"@{uname}" if uname != "-" else escape_md(l.get("first_name", "-"))
         icon  = "💎" if l.get("role") == "premium" else "🆓"
         lines.append(f"{i}. {icon} {uname} (`{l['user_id']}`) — {l.get('timestamp','-')}\n")
-    text = "".join(lines)
-    for i in range(0, len(text), 4000): await update.message.reply_text(text[i:i+4000], parse_mode=ParseMode.MARKDOWN)
+    
+    current_chunk = ""
+    for line in lines:
+        if len(current_chunk) + len(line) > 3800:
+            await update.message.reply_text(current_chunk, parse_mode=ParseMode.MARKDOWN)
+            current_chunk = ""
+        current_chunk += line
+    if current_chunk:
+        await update.message.reply_text(current_chunk, parse_mode=ParseMode.MARKDOWN)
 
 async def cmd_start_logs_today(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id not in ADMIN_IDS: await update.message.reply_text("⛔ Admin only."); return
@@ -2514,9 +2547,18 @@ async def cmd_start_logs_today(update: Update, context: ContextTypes.DEFAULT_TYP
     if not logs: await update.message.reply_text(f"📭 Belum ada log /start hari ini ({today_wib_str()})."); return
     lines = [f"📅 *Log Hari Ini ({today_wib_str()}) — {len(logs)} user:*\n"]
     for i, l in enumerate(logs, 1):
-        uname = f"@{l.get('username','')}" if l.get("username") else l.get("first_name", "-")
+        uname = escape_md(l.get("username", ""))
+        uname = f"@{uname}" if uname != "-" else escape_md(l.get("first_name", "-"))
         lines.append(f"{i}. {uname} (`{l['user_id']}`) — {l.get('timestamp','-')}\n")
-    await update.message.reply_text("".join(lines), parse_mode=ParseMode.MARKDOWN)
+        
+    current_chunk = ""
+    for line in lines:
+        if len(current_chunk) + len(line) > 3800:
+            await update.message.reply_text(current_chunk, parse_mode=ParseMode.MARKDOWN)
+            current_chunk = ""
+        current_chunk += line
+    if current_chunk:
+        await update.message.reply_text(current_chunk, parse_mode=ParseMode.MARKDOWN)
 
 async def cmd_clear_start_logs(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id not in ADMIN_IDS: await update.message.reply_text("⛔ Admin only."); return
@@ -2531,11 +2573,20 @@ async def cmd_scrape_logs(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not logs: await update.message.reply_text("📭 Belum ada log scraping."); return
     lines = ["🔍 *Log Scraping (30 Terbaru):*\n"]
     for i, l in enumerate(logs, 1):
-        uname  = f"@{l.get('username','')}" if l.get("username") else "-"
+        uname = escape_md(l.get("username", ""))
+        uname = f"@{uname}" if uname != "-" else "-"
         status = "✅" if l.get("success") else "❌"
-        lines.append(f"{i}. {status} {uname} (`{l['user_id']}`) — `{l.get('keyword','-')[:30]}` | {l.get('result_count',0)} data | {l.get('tokens_used',0)} token\n")
-    text = "".join(lines)
-    for i in range(0, len(text), 4000): await update.message.reply_text(text[i:i+4000], parse_mode=ParseMode.MARKDOWN)
+        kw = escape_md(l.get('keyword','-')[:30])
+        lines.append(f"{i}. {status} {uname} (`{l['user_id']}`) — `{kw}` | {l.get('result_count',0)} data | {l.get('tokens_used',0)} token\n")
+        
+    current_chunk = ""
+    for line in lines:
+        if len(current_chunk) + len(line) > 3800:
+            await update.message.reply_text(current_chunk, parse_mode=ParseMode.MARKDOWN)
+            current_chunk = ""
+        current_chunk += line
+    if current_chunk:
+        await update.message.reply_text(current_chunk, parse_mode=ParseMode.MARKDOWN)
 
 async def cmd_osint(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id

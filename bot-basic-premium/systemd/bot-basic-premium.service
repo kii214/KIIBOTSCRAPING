@@ -1,6 +1,7 @@
 [Unit]
 Description=Bot Utama Basic/Premium - Unified Scraper
-After=network.target mariadb.service redis.service
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple

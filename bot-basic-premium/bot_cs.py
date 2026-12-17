@@ -1,7 +1,5 @@
 import datetime
 import logging
-import html
-import traceback
 import re
 import os
 import sys
