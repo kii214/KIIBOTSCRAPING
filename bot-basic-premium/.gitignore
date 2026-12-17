@@ -28,6 +28,7 @@ bot_cs_debug.log
 *.json
 *.pdf
 *.txt
+!requirements.txt
 *.xlsx
 
 # ── OS files ──────────────────────────────────
