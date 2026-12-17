@@ -717,7 +717,7 @@ async def recv_format_choice(update: Update, context: ContextTypes.DEFAULT_TYPE)
         f"📊 Ingin generate *Executive Summary PDF*?\n"
         f"✨ *GRATIS* — Termasuk dalam paket {tier_label}\n\n"
         f"Laporan analisis mendalam berbasis data scraping yang akan dijalankan.",
-        reply_markup=keyboard,
+        reply_markup=InlineKeyboardMarkup(keyboard),
         parse_mode="Markdown"
     )
     return STATE_EXEC_SUMMARY
@@ -889,11 +889,13 @@ async def _run_scrape_and_send(bot, uid, user_data):
 
     # Kirim file
     sent_any = False
+    src_engine = result.get("source", "")
+    src_tag = f" ({src_engine})" if src_engine else ""
     try:
         if fmt in ("fmt_csv", "fmt_all") and file_path and os.path.exists(file_path):
             ext = os.path.splitext(file_path)[1].upper().lstrip(".")
             with open(file_path, "rb") as f:
-                await bot.send_document(chat_id=uid, document=f, filename=os.path.basename(file_path), caption=f"📄 {ext} — {count:,} data")
+                await bot.send_document(chat_id=uid, document=f, filename=os.path.basename(file_path), caption=f"📄 {ext} — {count:,} data{src_tag}")
             sent_any = True
         if json_path and os.path.exists(json_path):
             with open(json_path, "rb") as f:

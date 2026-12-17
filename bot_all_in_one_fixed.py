@@ -530,12 +530,14 @@ def crawl_feed(source_name, url, keywords=None, search_in="both", match_all=Fals
     return results
 
 def crawl_google_news(keywords, max_items=500, timeout=15):
+    import concurrent.futures
     results = []; seen_links = set()
     base_query = " ".join(keywords) if isinstance(keywords, list) else keywords
     kw_list = keywords if isinstance(keywords, list) else [keywords]
     queries = [base_query] + (kw_list if len(kw_list) > 1 else []) + [base_query + " terbaru", base_query + " Indonesia"]
+    raw_entries = []
     for query in queries:
-        if len(results) >= max_items: break
+        if len(raw_entries) >= max_items * 2: break
         url = f"https://news.google.com/rss/search?q={quote_plus(query)}&hl=id&gl=ID&ceid=ID:id"
         try:
             resp = requests.get(url, headers=HEADERS, timeout=timeout)
@@ -543,32 +545,36 @@ def crawl_google_news(keywords, max_items=500, timeout=15):
             try: content = resp.content.decode(resp.apparent_encoding or "utf-8", errors="replace")
             except: content = resp.content.decode("utf-8", errors="replace")
             feed = feedparser.parse(content)
-            for entry in feed.entries:
-                if len(results) >= max_items: break
-                title    = clean_html(getattr(entry, "title",   ""))
-                summary  = clean_html(getattr(entry, "summary", ""))
-                raw_link = getattr(entry, "link", "")
-                link     = _decode_google_news_url(raw_link, timeout=5)
-                if link in seen_links or not title: continue
-                seen_links.add(link)
-                pub_date    = parse_date(entry)
-                source_name = "Google News"
-                if " - " in title:
-                    parts = title.rsplit(" - ", 1)
-                    title = parts[0].strip()
-                    source_name = f"Google News / {parts[1].strip()}"
-                results.append({
-                    "sumber": source_name, "judul": title,
-                    "ringkasan": summary[:300] + "..." if len(summary) > 300 else summary,
-                    "link": link,
-                    "tanggal": pub_date.strftime("%Y-%m-%d %H:%M") if pub_date else "-",
-                    "tanggal_dt": pub_date or datetime.min,
-                })
-            time.sleep(0.3)
+            raw_entries.extend(feed.entries)
         except Exception as e: print(f"  Google News error [{query}]: {e}")
+    raw_entries = raw_entries[: max_items * 2]
+    resolved_links = []
+    if raw_entries:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+            resolved_links = list(pool.map(lambda en: _decode_google_news_url(getattr(en, "link", ""), timeout=3), raw_entries))
+    for entry, link in zip(raw_entries, resolved_links):
+        if len(results) >= max_items: break
+        title    = clean_html(getattr(entry, "title",   ""))
+        summary  = clean_html(getattr(entry, "summary", ""))
+        if not link or link in seen_links or not title: continue
+        seen_links.add(link)
+        pub_date    = parse_date(entry)
+        source_name = "Google News"
+        if " - " in title:
+            parts = title.rsplit(" - ", 1)
+            title = parts[0].strip()
+            source_name = f"Google News / {parts[1].strip()}"
+        results.append({
+            "sumber": source_name, "judul": title,
+            "ringkasan": summary[:300] + "..." if len(summary) > 300 else summary,
+            "link": link,
+            "tanggal": pub_date.strftime("%Y-%m-%d %H:%M") if pub_date else "-",
+            "tanggal_dt": pub_date or datetime.min,
+        })
     return results
 
 def crawl_all(selected_sources, keywords=None, search_in="both", match_all=False, max_items=100, delay=0.2, target_count=None):
+    import concurrent.futures
     if target_count is None: target_count = DATA_PER_TOKEN
     all_articles = []; seen_judul = set()
     def _add_unique(items):
@@ -579,13 +585,24 @@ def crawl_all(selected_sources, keywords=None, search_in="both", match_all=False
     if keywords:
         _add_unique(crawl_google_news(keywords, max_items=max(target_count, 300)))
         print(f"  [Google News] total unik: {len(all_articles)}")
-    per_feed = max(max_items, min(200, target_count // max(len(selected_sources), 1) + 20))
-    for name in selected_sources:
-        if len(all_articles) >= target_count * 2: break
-        url = RSS_SOURCES.get(name)
-        if not url: continue
-        _add_unique(crawl_feed(name, url, keywords=keywords, search_in=search_in, match_all=match_all, max_items=per_feed))
-        time.sleep(delay)
+    if len(all_articles) < target_count * 2 and selected_sources:
+        per_feed = max(max_items, min(200, target_count // max(len(selected_sources), 1) + 20))
+        valid_sources = [(name, RSS_SOURCES.get(name)) for name in selected_sources if RSS_SOURCES.get(name)]
+        executor = concurrent.futures.ThreadPoolExecutor(max_workers=15)
+        try:
+            future_to_feed = {
+                executor.submit(crawl_feed, name, url, keywords=keywords, search_in=search_in, match_all=match_all, max_items=per_feed, timeout=6): name
+                for name, url in valid_sources
+            }
+            for future in concurrent.futures.as_completed(future_to_feed):
+                if len(all_articles) >= target_count * 2: break
+                try:
+                    items = future.result()
+                    if items: _add_unique(items)
+                except Exception as e:
+                    print(f"  Error thread {future_to_feed[future]}: {e}")
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
     if not all_articles: return pd.DataFrame()
     df = pd.DataFrame(all_articles).drop_duplicates(subset=["judul"])
     df = df.sort_values("tanggal_dt", ascending=False).drop(columns=["tanggal_dt"]).reset_index(drop=True)
@@ -642,15 +659,22 @@ print(f"✅ News RSS Scraper siap! {len(RSS_SOURCES)} feed RSS + Google News")
 print(f"   Media tersedia: {len(MEDIA_GROUPS)} sumber media")
 print(f"   Kategori: {list(CATEGORY_GROUPS.keys())}")
 
-# CELL 5: Instagram Scraper (via Apify)
+# CELL 5: Instagram Scraper (Hybrid: Instaloader/Playwright + Apify)
 import random
+from free_scrapers.common import get_scraper_mode, should_prefer_free
+from free_scrapers.instagram_free import scrape_instagram_free
+from free_scrapers.twitter_free import scrape_twitter_free
+from free_scrapers.tiktok_free import scrape_tiktok_free
 
 def detect_input_type(target: str):
     target = target.strip()
     if target.startswith("#"): return "hashtag", target.lstrip("#")
+    if target.startswith("@"): return "profile", target.lstrip("@")
     if "instagram.com" in target or target.startswith("http"):
         if not target.startswith("http"): target = "https://" + target
         return "profile", target.rstrip("/")
+    if re.match(r"^[a-zA-Z0-9._]{1,30}$", target):
+        return "profile", target
     return "hashtag", target
 
 def build_actor_input_ig(jenis, nilai, limit):
@@ -704,11 +728,11 @@ def _clean_df_ig(df):
     if "date" in df.columns: df["date"] = df["date"].astype(str)
     return df
 
-def _scrape_ig_single(target, limit, max_retry=3):
-    jenis, nilai = detect_input_type(target)
-    actor_input  = build_actor_input_ig(jenis, nilai, limit)
-    label        = f"{'#' if jenis == 'hashtag' else ''}{nilai}"
-    last_error   = ""
+def _apify_ig_single(jenis, nilai, label, limit, max_retry=2):
+    if not APIFY_TOKEN_INSTAGRAM:
+        return {"success": False, "items": [], "message": "Token Apify IG belum diset.", "jenis": jenis, "label": label}
+    actor_input = build_actor_input_ig(jenis, nilai, limit)
+    last_error  = ""
     for attempt in range(1, max_retry + 1):
         try:
             client = ApifyClient(APIFY_TOKEN_INSTAGRAM)
@@ -718,11 +742,36 @@ def _scrape_ig_single(target, limit, max_retry=3):
                 if isinstance(items[0], dict) and "error" in items[0]:
                     return {"success": False, "items": [], "message": items[0].get("errorDescription", "Unknown"), "jenis": jenis, "label": label}
                 return {"success": True, "items": items, "message": "", "jenis": jenis, "label": label}
-            return {"success": False, "items": [], "message": f"Tidak ada data: {label}", "jenis": jenis, "label": label}
+            last_error = f"Tidak ada data: {label}"
         except Exception as e:
             last_error = str(e)
             if attempt < max_retry: time.sleep(random.uniform(1, 2))
-    return {"success": False, "items": [], "message": f"Gagal {max_retry}x: {last_error}", "jenis": jenis, "label": label}
+    return {"success": False, "items": [], "message": f"Gagal Apify: {last_error}", "jenis": jenis, "label": label}
+
+def _scrape_ig_single(target, limit, max_retry=2):
+    jenis, nilai = detect_input_type(target)
+    label        = f"{'#' if jenis == 'hashtag' else ''}{nilai}"
+    mode         = get_scraper_mode()
+    has_token    = bool(APIFY_TOKEN_INSTAGRAM)
+    if should_prefer_free(limit, has_token, mode):
+        fr_res = scrape_instagram_free(jenis, nilai, limit)
+        if fr_res.get("success") and fr_res.get("items"):
+            return {"success": True, "items": fr_res["items"], "message": "", "jenis": jenis, "label": label}
+        if mode != "free" and has_token:
+            ap_res = _apify_ig_single(jenis, nilai, label, limit, max_retry=max_retry)
+            if ap_res.get("success"): return ap_res
+            return {"success": False, "items": [], "message": f"Free: {fr_res.get('message')} | Apify: {ap_res.get('message')}", "jenis": jenis, "label": label}
+        return {"success": False, "items": [], "message": fr_res.get("message", "Gagal scrape IG gratis"), "jenis": jenis, "label": label}
+
+    ap_res = _apify_ig_single(jenis, nilai, label, limit, max_retry=max_retry)
+    if ap_res.get("success") and ap_res.get("items"):
+        return ap_res
+    if mode != "apify":
+        fr_res = scrape_instagram_free(jenis, nilai, limit)
+        if fr_res.get("success") and fr_res.get("items"):
+            return {"success": True, "items": fr_res["items"], "message": "", "jenis": jenis, "label": label}
+        return {"success": False, "items": [], "message": f"Apify: {ap_res.get('message')} | Free: {fr_res.get('message')}", "jenis": jenis, "label": label}
+    return ap_res
 
 def scrape_instagram(target, limit, uid=""):
     result = _scrape_ig_single(target, limit)
@@ -733,21 +782,22 @@ def scrape_instagram(target, limit, uid=""):
     safe  = re.sub(r"[^a-zA-Z0-9_]", "_", result["label"])[:40]
     path  = os.path.join(OUTPUT_DIR, f"ig_{safe}_{ts}_{uid}.csv")
     df.to_csv(path, index=False, sep=";", encoding="utf-8-sig", quoting=csv.QUOTE_ALL, escapechar="\\")
-    return {"success": True, "csv_path": path, "count": len(df), "label": result["label"], "jenis": result["jenis"]}
+    return {"success": True, "csv_path": path, "count": len(df), "label": result["label"], "jenis": result["jenis"], "source": result.get("source", "hybrid")}
 
 def scrape_instagram_multi(targets, total_limit, uid=""):
     targets = targets[:3]; n = len(targets)
     limits  = [total_limit // n + (1 if i < total_limit % n else 0) for i in range(n)]
-    all_dfs = []
+    all_dfs = []; labels = []
     for tgt, lim in zip(targets, limits):
         result = _scrape_ig_single(tgt, lim)
         if not result["success"]: return {"success": False, "message": f"Target '{tgt}': {result['message']}"}
         all_dfs.append(_clean_df_ig(parse_instagram_data(result["items"][:lim], topic=result["label"])))
+        labels.append(result["label"])
     df_merged = pd.concat(all_dfs, ignore_index=True)
     ts = now_wib().strftime("%Y%m%d_%H%M%S")
     path = os.path.join(OUTPUT_DIR, f"ig_multi_{ts}_{uid}.csv")
     df_merged.to_csv(path, index=False, sep=";", encoding="utf-8-sig", quoting=csv.QUOTE_ALL, escapechar="\\")
-    return {"success": True, "csv_path": path, "count": len(df_merged), "labels": [r["label"] for r in [_scrape_ig_single(t, 1) for t in targets]]}
+    return {"success": True, "csv_path": path, "count": len(df_merged), "labels": labels}
 
 print("✅ Instagram Scraper siap! (hashtag pakai directUrls explore/tags, token: APIFY_TOKEN_INSTAGRAM)")
 
@@ -868,78 +918,66 @@ def _build_twitter_actor_input(search_query, limit, since_str=None, until_str=No
     if until_str: actor_input["until"] = until_str
     return actor_input
 
-def _scrape_twitter_single_kw(keyword, limit, since_str=None, until_str=None, max_retry=3):
-    """
-    ✅ FIX 1 & 4: Strategi scrape bertingkat:
-      1. Query dengan "lang:id" (tweet bahasa Indonesia murni)
-      2. Fallback: query TANPA "lang:id" + tambah kata filter Indonesia
-      3. Fallback terakhir: query keyword saja tanpa filter apapun
-    """
-    _VALID_ST    = {"top": "Top", "latest": "Latest", "media": "Media", "people": "People", "lists": "Lists"}
-    _search_type = _VALID_ST.get(SEARCH_TYPE.lower(), "Latest")
-
-    # ✅ FIX 1: Buat 3 variasi query dari ketat ke longgar
-    date_suffix = ""
-    if since_str: date_suffix += f" since:{since_str}"
-    if until_str: date_suffix += f" until:{until_str}"
-
-    query_strategies = [
-        f"{keyword} lang:id{date_suffix}",                          # Strategi 1: filter bahasa ketat
-        f"{keyword} (indonesia OR indo OR wib){date_suffix}",       # Strategi 2: filter kata kunci wilayah
-        f"{keyword}{date_suffix}",                                   # Strategi 3: tanpa filter bahasa
-    ]
-
+def _apify_twitter_single_kw(query_strategies, limit, since_str, until_str, _search_type, max_retry=2):
+    if not APIFY_TOKEN_X:
+        return {"success": False, "items": [], "message": "Token Apify Twitter belum diset.", "query": query_strategies[-1], "strategy": 0}
     last_error = ""
     for strategy_idx, search_query in enumerate(query_strategies, 1):
         actor_input = _build_twitter_actor_input(search_query, limit, since_str, until_str, _search_type)
         for attempt in range(1, max_retry + 1):
             try:
-                print(f"   [Strategi {strategy_idx}/3] Attempt {attempt}/{max_retry} — {search_query[:70]}...")
+                print(f"   [Apify Strategi {strategy_idx}/3] Attempt {attempt}/{max_retry} — {search_query[:70]}...")
                 client = ApifyClient(APIFY_TOKEN_X)
                 run    = client.actor(ACTOR_ID_TARGET).call(run_input=actor_input)
                 items  = list(client.dataset(run["defaultDatasetId"]).iterate_items())
-
-                if not items:
-                    print(f"   ⚠️  Strategi {strategy_idx}: Tidak ada hasil, coba strategi berikutnya...")
-                    break  # coba strategi berikutnya
-
-                # ✅ FIX 6: Validasi item lebih lengkap
-                if isinstance(items[0], dict):
-                    if "error" in items[0] and not items[0].get("text"):
-                        err_msg = items[0].get("errorDescription", items[0].get("error", "Unknown"))
-                        print(f"   ❌ Apify error strategi {strategy_idx}: {err_msg}")
-                        break  # error actor, coba strategi berikutnya
-
-                # Cek apakah ada konten yang bisa diparsing
+                if not items: break
+                if isinstance(items[0], dict) and "error" in items[0] and not items[0].get("text"): break
                 valid_items = [it for it in items if it.get("text") or it.get("full_text") or it.get("twitterText")]
-                if not valid_items:
-                    print(f"   ⚠️  Strategi {strategy_idx}: Items ada tapi field teks kosong, coba strategi berikutnya...")
-                    break
-
-                print(f"   ✅ Strategi {strategy_idx} berhasil: {len(valid_items)} tweet valid dari {len(items)} items (diminta: {limit})")
-                if len(valid_items) < limit:
-                    print(f"   ℹ️  Data lebih sedikit dari permintaan ({len(valid_items)}/{limit}) — kemungkinan batas API free. CSV tetap dibuat.")
+                if not valid_items: break
                 return {"success": True, "items": valid_items, "message": f"Dapat {len(valid_items)} dari {limit} yang diminta", "query": search_query, "strategy": strategy_idx}
-
             except Exception as e:
                 last_error = str(e)
-                print(f"   ❌ Exception attempt {attempt}: {last_error[:100]}")
-                # ✅ FIX: Token invalid → hentikan, jangan retry percuma
                 if "token" in last_error.lower() or "unauthorized" in last_error.lower() or "forbidden" in last_error.lower():
-                    print("   ⛔ Token Apify X tidak valid/habis. Hentikan retry.")
                     break
-                if attempt < max_retry:
-                    wait_sec = random.uniform(3, 6) * attempt
-                    print(f"   ⏳ Tunggu {wait_sec:.1f}s sebelum retry...")
-                    time.sleep(wait_sec)
-
+                if attempt < max_retry: time.sleep(random.uniform(3, 6) * attempt)
     return {
-        "success": False,
-        "items":   [],
-        "message": ("Token Apify Twitter tidak valid/habis kuota — hubungi admin." if last_error and ("token" in last_error.lower() or "unauthorized" in last_error.lower()) else f"Semua strategi gagal. Kemungkinan: kuota Apify habis atau actor sedang down. Error: {last_error}"),
-        "query":   query_strategies[-1],
-        "strategy": 0
+        "success": False, "items": [],
+        "message": ("Token Apify Twitter tidak valid/habis kuota — hubungi admin." if last_error and ("token" in last_error.lower() or "unauthorized" in last_error.lower()) else f"Semua strategi Apify gagal. Error: {last_error}"),
+        "query": query_strategies[-1], "strategy": 0
     }
+
+def _scrape_twitter_single_kw(keyword, limit, since_str=None, until_str=None, max_retry=2):
+    _VALID_ST    = {"top": "Top", "latest": "Latest", "media": "Media", "people": "People", "lists": "Lists"}
+    _search_type = _VALID_ST.get(SEARCH_TYPE.lower(), "Latest")
+    date_suffix = ""
+    if since_str: date_suffix += f" since:{since_str}"
+    if until_str: date_suffix += f" until:{until_str}"
+    query_strategies = [
+        f"{keyword} lang:id{date_suffix}",
+        f"{keyword} (indonesia OR indo OR wib){date_suffix}",
+        f"{keyword}{date_suffix}",
+    ]
+    mode = get_scraper_mode()
+    has_token = bool(APIFY_TOKEN_X)
+    if should_prefer_free(limit, has_token, mode):
+        fr_res = scrape_twitter_free(query_strategies, limit, search_type=_search_type)
+        if fr_res.get("success") and fr_res.get("items"):
+            return fr_res
+        if mode != "free" and has_token:
+            ap_res = _apify_twitter_single_kw(query_strategies, limit, since_str, until_str, _search_type, max_retry=max_retry)
+            if ap_res.get("success"): return ap_res
+            return {"success": False, "items": [], "message": f"Free: {fr_res.get('message')} | Apify: {ap_res.get('message')}", "query": query_strategies[-1], "strategy": 0}
+        return fr_res
+
+    ap_res = _apify_twitter_single_kw(query_strategies, limit, since_str, until_str, _search_type, max_retry=max_retry)
+    if ap_res.get("success") and ap_res.get("items"):
+        return ap_res
+    if mode != "apify":
+        fr_res = scrape_twitter_free(query_strategies, limit, search_type=_search_type)
+        if fr_res.get("success") and fr_res.get("items"):
+            return fr_res
+        return {"success": False, "items": [], "message": f"Apify: {ap_res.get('message')} | Free: {fr_res.get('message')}", "query": query_strategies[-1], "strategy": 0}
+    return ap_res
 
 def scrape_twitter(keyword, limit, years_back=0, uid=""):
     since_str, until_str, date_label = build_date_range(years_back)
@@ -960,6 +998,7 @@ def scrape_twitter(keyword, limit, years_back=0, uid=""):
         "success": True, "csv_path": path, "count": len(df),
         "keyword": keyword, "date_label": date_label, "since_str": since_str,
         "strategy_used": strat_label,
+        "source": result.get("source", "hybrid"),
         "requested": limit,
         "note": f"Dapat {len(df)} dari {limit} yang diminta" if len(df) < limit else "",
     }
@@ -1048,70 +1087,89 @@ def _process_tiktok_data(raw_items, scrape_type, keyword):
     df["_scrape_type"] = scrape_type; df["_keyword"] = keyword; df["_scraped_at_wib"] = now_wib_str()
     return df
 
-def scrape_tiktok(scrape_type, keyword, limit, uid=""):
-    # ✅ FIX v11: Build actor_input
+def _apify_tiktok_fetch(scrape_type, keyword, limit, max_retry=2):
     if scrape_type == "trending":
         actor_input = {"searchQueries": [keyword], "resultsPerPage": limit, "maxResults": limit, "shouldDownloadVideos": False, "shouldDownloadCovers": False}
     elif scrape_type == "hashtag":
-        clean_tag = keyword.lstrip("#")
-        actor_input = {"hashtags": [clean_tag], "resultsPerPage": limit, "maxResults": limit, "shouldDownloadVideos": False, "shouldDownloadCovers": False}
+        actor_input = {"hashtags": [keyword.lstrip("#")], "resultsPerPage": limit, "maxResults": limit, "shouldDownloadVideos": False, "shouldDownloadCovers": False}
     elif scrape_type == "profile":
-        clean_user = keyword.lstrip("@")
-        actor_input = {"profiles": [clean_user], "resultsPerPage": limit, "maxResults": limit, "shouldDownloadVideos": False, "shouldDownloadCovers": False}
+        actor_input = {"profiles": [keyword.lstrip("@")], "resultsPerPage": limit, "maxResults": limit, "shouldDownloadVideos": False, "shouldDownloadCovers": False}
     else:
-        return {"success": False, "message": f"Jenis scrape tidak dikenal: {scrape_type}"}
-
-    # ✅ FIX v11: Retry 3x dengan exponential backoff
+        return {"success": False, "items": [], "message": f"Jenis scrape tidak dikenal: {scrape_type}"}
+    if not APIFY_TOKEN_TIKTOK:
+        return {"success": False, "items": [], "message": "Token Apify TikTok belum diset."}
     last_error = ""
-    for attempt in range(1, 4):
+    for attempt in range(1, max_retry + 1):
         try:
-            print(f"   [TikTok] Attempt {attempt}/3 — {scrape_type}: {keyword[:50]}")
+            print(f"   [TikTok Apify] Attempt {attempt}/{max_retry} — {scrape_type}: {keyword[:50]}")
             client    = ApifyClient(APIFY_TOKEN_TIKTOK)
             run       = client.actor(ACTOR_ID_TIKTOK).call(run_input=actor_input)
             raw_items = list(client.dataset(run["defaultDatasetId"]).iterate_items())
             if not raw_items:
                 last_error = "Tidak ada data dari Apify (hasil kosong)."
-                print(f"   ⚠️  Attempt {attempt}: kosong, coba lagi...")
-                time.sleep(random.uniform(3, 6))
+                if attempt < max_retry: time.sleep(random.uniform(2, 5) * attempt)
                 continue
             if isinstance(raw_items[0], dict) and "error" in raw_items[0]:
-                err_desc = raw_items[0].get("errorDescription", raw_items[0].get("error", "Unknown"))
-                last_error = f"Apify actor error: {err_desc}"
-                break  # Error dari actor, tidak perlu retry
-            df = _process_tiktok_data(raw_items, scrape_type, keyword)
-            if df is None or df.empty:
-                last_error = "Data kosong setelah diproses."
-                time.sleep(random.uniform(2, 4))
-                continue
-            ts       = now_wib().strftime("%Y%m%d_%H%M%S")
-            safe_kw  = keyword.replace(" ","_").replace("/","_").replace("#","").replace("@","")[:30]
-            filename = f"tiktok_{scrape_type}_{safe_kw}_{ts}_{uid}.csv"
-            path     = os.path.join(OUTPUT_DIR, filename)
-            df.to_csv(path, index=False, sep=";", encoding="utf-8-sig", quoting=csv.QUOTE_ALL, escapechar="\\")
-            print(f"   ✅ TikTok berhasil: {len(df)} item (attempt {attempt})")
-            return {"success": True, "count": len(df), "csv_path": path, "filename": filename, "scrape_type": scrape_type, "keyword": keyword}
+                last_error = f"Apify actor error: {raw_items[0].get('errorDescription', raw_items[0].get('error', 'Unknown'))}"
+                break
+            return {"success": True, "items": raw_items, "message": ""}
         except Exception as e:
             last_error = str(e)
-            print(f"   ❌ Exception attempt {attempt}: {last_error[:100]}")
             if "token" in last_error.lower() or "unauthorized" in last_error.lower():
-                return {"success": False, "message": "Token Apify TikTok tidak valid atau habis kuota. Hubungi admin."}
-            if attempt < 3:
-                time.sleep(random.uniform(3, 7) * attempt)
-    return {"success": False, "message": f"Gagal 3x. Error: {last_error}"}
+                return {"success": False, "items": [], "message": "Token Apify TikTok tidak valid atau habis kuota. Hubungi admin."}
+            if attempt < max_retry: time.sleep(random.uniform(2, 5) * attempt)
+    return {"success": False, "items": [], "message": last_error or "Apify TikTok gagal."}
+
+def _hybrid_tiktok_fetch(scrape_type, keyword, limit):
+    mode = get_scraper_mode()
+    has_token = bool(APIFY_TOKEN_TIKTOK)
+    if should_prefer_free(limit, has_token, mode):
+        fr_res = scrape_tiktok_free(scrape_type, keyword, limit)
+        if fr_res.get("success") and fr_res.get("items"):
+            return fr_res
+        if mode != "free" and has_token:
+            ap_res = _apify_tiktok_fetch(scrape_type, keyword, limit)
+            if ap_res.get("success"): return ap_res
+            return {"success": False, "items": [], "message": f"Free: {fr_res.get('message')} | Apify: {ap_res.get('message')}"}
+        return fr_res
+
+    ap_res = _apify_tiktok_fetch(scrape_type, keyword, limit)
+    if ap_res.get("success") and ap_res.get("items"):
+        return ap_res
+    if mode != "apify":
+        fr_res = scrape_tiktok_free(scrape_type, keyword, limit)
+        if fr_res.get("success") and fr_res.get("items"):
+            return fr_res
+        return {"success": False, "items": [], "message": f"Apify: {ap_res.get('message')} | Free: {fr_res.get('message')}"}
+    return ap_res
+
+def scrape_tiktok(scrape_type, keyword, limit, uid=""):
+    if scrape_type not in ("trending", "hashtag", "profile"):
+        return {"success": False, "message": f"Jenis scrape tidak dikenal: {scrape_type}"}
+    res = _hybrid_tiktok_fetch(scrape_type, keyword, int(limit))
+    if not res.get("success") or not res.get("items"):
+        return {"success": False, "message": res.get("message", "Gagal mengambil data TikTok.")}
+    df = _process_tiktok_data(res["items"][:int(limit)], scrape_type, keyword)
+    if df is None or df.empty:
+        return {"success": False, "message": "Data kosong setelah diproses."}
+    ts       = now_wib().strftime("%Y%m%d_%H%M%S")
+    safe_kw  = keyword.replace(" ","_").replace("/","_").replace("#","").replace("@","")[:30]
+    filename = f"tiktok_{scrape_type}_{safe_kw}_{ts}_{uid}.csv"
+    path     = os.path.join(OUTPUT_DIR, filename)
+    df.to_csv(path, index=False, sep=";", encoding="utf-8-sig", quoting=csv.QUOTE_ALL, escapechar="\\")
+    print(f"   ✅ TikTok berhasil: {len(df)} item")
+    return {"success": True, "count": len(df), "csv_path": path, "filename": filename, "scrape_type": scrape_type, "keyword": keyword, "source": res.get("source", "hybrid")}
 
 def scrape_tiktok_multi(keywords, scrape_type, limit, uid=""):
     try:
-        client = ApifyClient(APIFY_TOKEN_TIKTOK); all_items = []; per_kw = max(1, limit // len(keywords))
+        all_items = []; per_kw = max(1, int(limit) // max(1, len(keywords)))
         for kw in keywords:
-            clean_kw = kw.strip().lstrip("#@")
-            if scrape_type == "trending":   actor_input = {"searchQueries": [clean_kw], "resultsPerPage": per_kw, "maxResults": per_kw, "shouldDownloadVideos": False, "shouldDownloadCovers": False}
-            elif scrape_type == "hashtag":  actor_input = {"hashtags":      [clean_kw], "resultsPerPage": per_kw, "maxResults": per_kw, "shouldDownloadVideos": False, "shouldDownloadCovers": False}
-            elif scrape_type == "profile":  actor_input = {"profiles":      [clean_kw], "resultsPerPage": per_kw, "maxResults": per_kw, "shouldDownloadVideos": False, "shouldDownloadCovers": False}
-            else: continue
-            run = client.actor(ACTOR_ID_TIKTOK).call(run_input=actor_input)
-            raw = list(client.dataset(run["defaultDatasetId"]).iterate_items())
-            for item in raw: item["_keyword"] = kw.strip()
-            all_items.extend(raw)
+            clean_kw = kw.strip()
+            if not clean_kw: continue
+            res = _hybrid_tiktok_fetch(scrape_type, clean_kw, per_kw)
+            if res.get("success") and res.get("items"):
+                for item in res["items"][:per_kw]: item["_keyword"] = clean_kw
+                all_items.extend(res["items"][:per_kw])
         if not all_items: return {"success": False, "message": "Tidak ada data dari semua keyword."}
         df = _process_tiktok_data(all_items, scrape_type, ",".join(keywords))
         if df is None or df.empty: return {"success": False, "message": "Data kosong setelah diproses."}

@@ -15,3 +15,11 @@ python-dotenv
 SQLAlchemy
 PyMySQL
 google-generativeai
+
+# Hybrid / Free Scrapers (Linux & Windows)
+yt-dlp
+gallery-dl
+instaloader
+twscrape
+twikit
+playwright

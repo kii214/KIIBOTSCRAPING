@@ -20,6 +20,9 @@ source venv/bin/activate
 echo "4. Menginstall dependensi Python (requirements.txt)..."
 pip install --upgrade pip
 pip install -r requirements.txt
+echo "   Install Chromium untuk Playwright (hybrid scraper)..."
+python3 -m playwright install chromium
+sudo python3 -m playwright install-deps chromium || true
 
 # Setup MariaDB
 echo "5. Setup MariaDB..."

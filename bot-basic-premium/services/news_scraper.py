@@ -240,42 +240,66 @@ def crawl_feed(source_name, url, keywords=None, search_in="both", match_all=Fals
     return results
 
 def crawl_google_news(keywords, max_items=500, timeout=15):
-    results = []; seen_links = set()
+    import concurrent.futures
+
+    results = []
+    seen_links = set()
     base_query = " ".join(keywords) if isinstance(keywords, list) else keywords
     kw_list = keywords if isinstance(keywords, list) else [keywords]
     queries = [base_query] + (kw_list if len(kw_list) > 1 else []) + [base_query + " terbaru", base_query + " Indonesia"]
+
+    raw_entries = []
     for query in queries:
-        if len(results) >= max_items: break
+        if len(raw_entries) >= max_items * 2:
+            break
         url = f"https://news.google.com/rss/search?q={quote_plus(query)}&hl=id&gl=ID&ceid=ID:id"
         try:
             resp = requests.get(url, headers=HEADERS, timeout=timeout)
             resp.raise_for_status()
-            try: content = resp.content.decode(resp.apparent_encoding or "utf-8", errors="replace")
-            except Exception: content = resp.content.decode("utf-8", errors="replace")
+            try:
+                content = resp.content.decode(resp.apparent_encoding or "utf-8", errors="replace")
+            except Exception:
+                content = resp.content.decode("utf-8", errors="replace")
             feed = feedparser.parse(content)
-            for entry in feed.entries:
-                if len(results) >= max_items: break
-                title    = clean_html(getattr(entry, "title",   ""))
-                summary  = clean_html(getattr(entry, "summary", ""))
-                raw_link = getattr(entry, "link", "")
-                link     = _decode_google_news_url(raw_link, timeout=5)
-                if link in seen_links or not title: continue
-                seen_links.add(link)
-                pub_date    = parse_date(entry)
-                source_name = "Google News"
-                if " - " in title:
-                    parts = title.rsplit(" - ", 1)
-                    title = parts[0].strip()
-                    source_name = f"Google News / {parts[1].strip()}"
-                results.append({
-                    "sumber": source_name, "judul": title,
-                    "ringkasan": summary[:300] + "..." if len(summary) > 300 else summary,
-                    "link": link,
-                    "tanggal": pub_date.strftime("%Y-%m-%d %H:%M") if pub_date else "-",
-                    "tanggal_dt": pub_date or datetime.min,
-                })
-            time.sleep(0.3)
-        except Exception as e: print(f"  Google News error [{query}]: {e}")
+            raw_entries.extend(feed.entries)
+        except Exception as e:
+            print(f"  Google News error [{query}]: {e}")
+
+    raw_entries = raw_entries[: max_items * 2]
+
+    def _resolve_entry(entry):
+        raw_link = getattr(entry, "link", "")
+        return _decode_google_news_url(raw_link, timeout=3)
+
+    resolved_links = []
+    if raw_entries:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+            resolved_links = list(pool.map(_resolve_entry, raw_entries))
+
+    for entry, link in zip(raw_entries, resolved_links):
+        if len(results) >= max_items:
+            break
+        title = clean_html(getattr(entry, "title", ""))
+        summary = clean_html(getattr(entry, "summary", ""))
+        if not link or link in seen_links or not title:
+            continue
+        seen_links.add(link)
+        pub_date = parse_date(entry)
+        source_name = "Google News"
+        if " - " in title:
+            parts = title.rsplit(" - ", 1)
+            title = parts[0].strip()
+            source_name = f"Google News / {parts[1].strip()}"
+        results.append(
+            {
+                "sumber": source_name,
+                "judul": title,
+                "ringkasan": summary[:300] + "..." if len(summary) > 300 else summary,
+                "link": link,
+                "tanggal": pub_date.strftime("%Y-%m-%d %H:%M") if pub_date else "-",
+                "tanggal_dt": pub_date or datetime.min,
+            }
+        )
     return results
 
 def crawl_all(selected_sources, keywords=None, search_in="both", match_all=False, max_items=100, delay=0.2, target_count=100):
@@ -289,25 +313,28 @@ def crawl_all(selected_sources, keywords=None, search_in="both", match_all=False
     if keywords:
         _add_unique(crawl_google_news(keywords, max_items=max(target_count, 300)))
         print(f"  [Google News] total unik: {len(all_articles)}")
-    per_feed = max(max_items, min(200, target_count // max(len(selected_sources), 1) + 20))
-    
-    valid_sources = [(name, RSS_SOURCES.get(name)) for name in selected_sources if RSS_SOURCES.get(name)]
-    
-    with concurrent.futures.ThreadPoolExecutor(max_workers=10) as executor:
-        future_to_feed = {
-            executor.submit(crawl_feed, name, url, keywords=keywords, search_in=search_in, match_all=match_all, max_items=per_feed, timeout=10): name 
-            for name, url in valid_sources
-        }
-        for future in concurrent.futures.as_completed(future_to_feed):
-            if len(all_articles) >= target_count * 2: 
-                break
-            try:
-                items = future.result()
-                if items:
-                    _add_unique(items)
-            except Exception as e:
-                name = future_to_feed[future]
-                print(f"  Error pada thread {name}: {e}")
+
+    if len(all_articles) < target_count * 2 and selected_sources:
+        per_feed = max(max_items, min(200, target_count // max(len(selected_sources), 1) + 20))
+        valid_sources = [(name, RSS_SOURCES.get(name)) for name in selected_sources if RSS_SOURCES.get(name)]
+        executor = concurrent.futures.ThreadPoolExecutor(max_workers=15)
+        try:
+            future_to_feed = {
+                executor.submit(crawl_feed, name, url, keywords=keywords, search_in=search_in, match_all=match_all, max_items=per_feed, timeout=6): name
+                for name, url in valid_sources
+            }
+            for future in concurrent.futures.as_completed(future_to_feed):
+                if len(all_articles) >= target_count * 2:
+                    break
+                try:
+                    items = future.result()
+                    if items:
+                        _add_unique(items)
+                except Exception as e:
+                    name = future_to_feed[future]
+                    print(f"  Error pada thread {name}: {e}")
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
 
     if not all_articles: return pd.DataFrame()
     df = pd.DataFrame(all_articles).drop_duplicates(subset=["judul"])
