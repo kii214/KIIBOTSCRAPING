@@ -35,7 +35,7 @@ openpyxl==3.1.5
 fpdf2==2.8.7
 
 # Charts
-matplotlib==3.11.0
+matplotlib==3.11.2
 
 # Hybrid / Free Scrapers & OSINT Suite (Linux & Windows)
 yt-dlp
