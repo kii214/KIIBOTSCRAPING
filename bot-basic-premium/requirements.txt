@@ -10,7 +10,7 @@ PyMySQL==1.2.0
 
 # Config
 python-dotenv==1.2.2
-pytz==2026.2
+pytz==2026.6
 
 # API Server
 Flask==3.1.3
