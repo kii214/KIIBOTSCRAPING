@@ -1,0 +1,18 @@
+[Unit]
+Description=Bot Utama Basic/Premium - Unified Scraper
+After=network.target mariadb.service redis.service
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/root/bot-basic-premium
+ExecStart=/root/bot-basic-premium/venv/bin/python bot_basic_premium.py
+Restart=always
+RestartSec=10
+Environment=PYTHONUNBUFFERED=1
+Environment=TZ=Asia/Jakarta
+StandardOutput=append:/root/bot-basic-premium/logs/bot_main.log
+StandardError=append:/root/bot-basic-premium/logs/bot_main_error.log
+
+[Install]
+WantedBy=multi-user.target

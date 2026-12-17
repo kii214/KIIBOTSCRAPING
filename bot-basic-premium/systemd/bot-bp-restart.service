@@ -1,0 +1,7 @@
+[Unit]
+Description=Restart Bot Basic/Premium
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl restart bot-basic-premium.service
+ExecStartPost=/usr/bin/systemctl restart bot-cs.service

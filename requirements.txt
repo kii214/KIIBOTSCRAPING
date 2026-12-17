@@ -1,0 +1,17 @@
+# requirements.txt
+python-telegram-bot==22.8
+apify-client
+pandas
+pytz
+flask
+nest_asyncio
+matplotlib
+fpdf2
+feedparser
+requests
+openpyxl
+chardet
+python-dotenv
+SQLAlchemy
+PyMySQL
+google-generativeai

@@ -1,0 +1,24 @@
+[Unit]
+Description=Unified Scraper Bot (News, TikTok, Twitter, Instagram)
+After=network.target
+
+[Service]
+Type=simple
+# Gantilah "root" dengan username server Anda jika Anda tidak menggunakan root (contoh: ubuntu)
+User=root
+# Gantilah "/root/kiibot" dengan path lengkap direktori instalasi Anda
+WorkingDirectory=/root/kiibot
+ExecStart=/root/kiibot/start.sh
+
+# Konfigurasi Auto Restart
+Restart=always
+RestartSec=10
+
+# Environment variables
+Environment="PYTHONUNBUFFERED=1"
+
+# Batasan memori jika VPS kecil (opsional, uncomment jika diperlukan)
+# MemoryLimit=500M
+
+[Install]
+WantedBy=multi-user.target

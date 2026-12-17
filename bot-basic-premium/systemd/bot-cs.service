@@ -1,0 +1,18 @@
+[Unit]
+Description=Bot CS Basic/Premium - Customer Service AI
+After=network.target mariadb.service redis.service bot-basic-premium.service
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/root/bot-basic-premium
+ExecStart=/root/bot-basic-premium/venv/bin/python bot_cs.py
+Restart=always
+RestartSec=15
+Environment=PYTHONUNBUFFERED=1
+Environment=TZ=Asia/Jakarta
+StandardOutput=append:/root/bot-basic-premium/logs/bot_cs.log
+StandardError=append:/root/bot-basic-premium/logs/bot_cs_error.log
+
+[Install]
+WantedBy=multi-user.target

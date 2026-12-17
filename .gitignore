@@ -1,0 +1,32 @@
+# ── Python cache ──────────────────────────────
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+
+# ── Virtual Environment ────────────────────────
+venv/
+env/
+.venv/
+
+# ── IDE & OS ───────────────────────────────────
+.vscode/
+.DS_Store
+Thumbs.db
+
+# ── Environment Variables (RAHASIA!) ──────────
+.env
+.env.*
+!.env.example
+
+# ── Databases (lokal / runtime) ───────────────
+data/
+*.db
+*.sqlite
+*.sqlite3
+
+# ── Output, Logs & Backups ────────────────────
+output/
+logs/
+backups/
+*.log

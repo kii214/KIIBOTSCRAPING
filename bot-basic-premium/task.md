@@ -1,0 +1,21 @@
+# Ticketing Profesional: Task Checklist
+
+- `[x]` Update database schema (`database/models.py`):
+    - Tambah kolom `category` (string).
+    - Tambah kolom `rating` (integer).
+    - Tambah kolom `feedback` (string).
+- `[x]` Update `database/crud.py`:
+    - Update `create_ticket` menerima `category`.
+    - Tambah fungsi `update_ticket_rating`.
+    - Tambah fungsi `reopen_ticket`.
+- `[x]` Buat skrip migrasi DB (opsional/alternatif: langsung ubah tabel via SQLite/MySQL script).
+- `[x]` Update `bot_cs.py` untuk Triage:
+    - Saat klik *Tanya ke Admin*, berikan tombol pilihan kategori.
+    - Simpan state kategori di `context.user_data`.
+    - Masukkan `category` saat memanggil `crud.create_ticket`.
+- `[x]` Update `bot_cs.py` untuk CSAT dan Re-open:
+    - Saat tiket ditutup, berikan tombol rating (1-5 Bintang).
+    - Tambahkan juga tombol "Buka Kembali Tiket".
+    - Buat handler `CallbackQueryHandler` untuk rating dan re-open.
+- `[x]` Update format pesan ke admin grup & admin DM agar menampilkan `kategori`.
+- `[x]` Verifikasi aliran (testing via review code).

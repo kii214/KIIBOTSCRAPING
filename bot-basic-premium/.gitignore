@@ -1,0 +1,44 @@
+# ── Python cache ──────────────────────────────
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+
+# ── Virtual Environment ────────────────────────
+venv/
+env/
+.venv/
+
+# ── VS Code ────────────────────────────────────
+.vscode/
+
+# ── Output & Logs (generated at runtime) ──────
+output/
+logs/
+
+# ── Environment Variables (RAHASIA!) ──────────
+.env
+
+# ── Log Files ─────────────────────────────────
+*.log
+bot_cs_debug.log
+
+# ── Generated Documents & Reports ──────────────
+*.csv
+*.json
+*.pdf
+*.txt
+*.xlsx
+
+# ── OS files ──────────────────────────────────
+.DS_Store
+Thumbs.db
+
+# ── Databases ─────────────────────────────────
+*.db
+*.sqlite
+*.sqlite3
+database.db
+
+# ── Dokumentasi internal (tidak perlu di VPS) ─
+konsep_*.md
