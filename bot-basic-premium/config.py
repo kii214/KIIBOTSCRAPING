@@ -3,8 +3,8 @@ import os
 from dotenv import load_dotenv
 import pathlib
 
-# Load environment variables from .env file
-load_dotenv()
+# Load environment variables explicitly from bot-basic-premium/.env
+load_dotenv(dotenv_path=pathlib.Path(__file__).resolve().parent / ".env", override=True)
 
 # ─── Telegram Bot Tokens ──────────────────────────────────────────────
 # WAJIB diset di .env — jangan hardcode di sini!

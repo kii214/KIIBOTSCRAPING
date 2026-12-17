@@ -1,8 +1,9 @@
 import os
+import pathlib
 from dotenv import load_dotenv
 
-# Load environment variables from .env file
-load_dotenv()
+# Load environment variables explicitly from KIIBOT/.env
+load_dotenv(dotenv_path=pathlib.Path(__file__).resolve().parent / ".env", override=False)
 
 # ─── Telegram Bot Tokens ──────────────────────────────────────────────
 TELEGRAM_BOT_TOKENS = [
@@ -82,8 +83,6 @@ PLATFORM_LABELS = {
     "twitter":   "Twitter/X 🐦",
     "news":      "Berita 📰",
 }
-
-import pathlib
 
 # _BOT_DIR = folder tempat config.py berada (KIIBOT/)
 _BOT_DIR = pathlib.Path(__file__).parent.resolve()

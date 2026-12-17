@@ -6,7 +6,8 @@ import os
 from pathlib import Path
 from typing import Any
 
-from free_scrapers.common import DATA_DIR, get_proxy_url, run_coro_sync
+from free_scrapers.common import DATA_DIR, get_proxy_url, get_twitter_cookies_path, run_coro_sync
+from free_scrapers.discovery_free import search_searxng
 
 logger = logging.getLogger("unified")
 
@@ -113,7 +114,7 @@ async def _search_via_twscrape(query: str, limit: int, search_type: str) -> tupl
 async def _search_via_twikit(query: str, limit: int, search_type: str) -> tuple[bool, list[dict[str, Any]], str]:
     from twikit import Client
 
-    cookies_file = (os.getenv("TWITTER_COOKIES_FILE", "") or "").strip() or str(DATA_DIR / "twitter_cookies.json")
+    cookies_file = get_twitter_cookies_path()
     tw_user = (os.getenv("TWITTER_USERNAME", "") or "").strip()
     tw_email = (os.getenv("TWITTER_EMAIL", "") or "").strip()
     tw_pass = (os.getenv("TWITTER_PASSWORD", "") or "").strip()
@@ -197,13 +198,42 @@ def scrape_twitter_free(
                     logger.warning(f"[Twitter Free - {engine_name}] Error strategi {idx}: {e}")
 
         if saw_no_accounts:
+            # Fallback terakhir bebas akun via SearXNG jika container aktif
+            base_q = query_strategies[-1] if query_strategies else ""
+            sx = search_searxng(base_q, site_filter="x.com", limit=limit)
+            if sx.get("success") and sx.get("results"):
+                sx_items = [
+                    {
+                        "id": "",
+                        "text": r["content"] or r["title"],
+                        "createdAt": r.get("publishedDate") or "",
+                        "likeCount": 0,
+                        "retweetCount": 0,
+                        "replyCount": 0,
+                        "quoteCount": 0,
+                        "bookmarkCount": 0,
+                        "viewCount": 0,
+                        "author": {"userName": "x_web"},
+                        "permanentUrl": r["url"],
+                    }
+                    for r in sx["results"]
+                ]
+                return {
+                    "success": True,
+                    "items": sx_items[:limit],
+                    "source": "searxng",
+                    "needs_auth": False,
+                    "strategy": len(query_strategies),
+                    "query": base_q,
+                    "message": "",
+                }
             return {
                 "success": False,
                 "items": [],
                 "source": "free",
                 "needs_auth": True,
                 "strategy": 0,
-                "query": query_strategies[-1] if query_strategies else "",
+                "query": base_q,
                 "message": "Belum ada akun/cookies X (TWSCRAPE_ACCOUNTS atau TWITTER_COOKIES_FILE) untuk engine gratis.",
             }
         return {

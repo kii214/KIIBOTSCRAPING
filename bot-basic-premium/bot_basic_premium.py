@@ -29,6 +29,12 @@ import config
 from database import crud
 from services.subscription import check_subscription, check_daily_limits
 
+_root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _root_dir not in sys.path:
+    sys.path.insert(0, _root_dir)
+from free_scrapers.common import DATA_DIR, get_engine_status, get_twitter_cookies_path
+from free_scrapers.osint_recon import run_osint_recon
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("bot_main")
 tz_wib = pytz.timezone(config.TZ)
@@ -323,8 +329,9 @@ async def menu_button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE
         else:
             teks_history = "📁 *RIWAYAT SCRAPING (5 Terakhir)*\n\n"
             for i, log in enumerate(logs, 1):
-                t_str = log.timestamp.strftime("%d %b %Y %H:%M") if log.timestamp else "-"
-                teks_history += f"*{i}. {log.platform.upper()}* ({t_str})\n"
+                t_str = log.created_at.strftime("%d %b %Y %H:%M") if getattr(log, "created_at", None) else "-"
+                plat = (log.platform or "-").upper()
+                teks_history += f"*{i}. {plat}* ({t_str})\n"
                 teks_history += f"└ {log.data_count:,} data | Tipe: {log.log_type}\n"
         
         await query.edit_message_text(
@@ -363,12 +370,22 @@ async def menu_button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE
             [InlineKeyboardButton("🎵 TikTok",    callback_data="scrape_tiktok")],
             [InlineKeyboardButton("🐦 Twitter/X", callback_data="scrape_twitter")],
             [InlineKeyboardButton("📸 Instagram", callback_data="scrape_ig")],
+            [InlineKeyboardButton("🔎 OSINT Username/Email", callback_data="menu_osint")],
             [InlineKeyboardButton("🔙 Kembali",   callback_data="back_main")],
         ]
         await query.edit_message_text(
             "🔍 *PILIH PLATFORM SCRAPING*\n\n"
             "Pilih platform yang ingin Anda scraping:",
             reply_markup=InlineKeyboardMarkup(keyboard),
+            parse_mode="Markdown"
+        )
+    elif data == "menu_osint":
+        await query.edit_message_text(
+            "🔎 *OSINT RECON (USERNAME & EMAIL)*\n\n"
+            "Lacak jejak akun publik lintas ratusan platform atau cek layanan terdaftar dari sebuah email:\n\n"
+            "• Username: `/osint username_target`\n"
+            "• Email: `/osint target@domain.com`\n\n"
+            "_Ketik perintah di atas langsung di chat, atau /start untuk kembali._",
             parse_mode="Markdown"
         )
     elif data == "back_main":
@@ -1242,6 +1259,106 @@ async def list_tiket(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
     await update.effective_message.reply_text(teks, parse_mode="Markdown")
 
+async def osint_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Unified OSINT Recon: /osint <username_atau_email>."""
+    uid = update.effective_user.id
+    if uid not in config.ADMIN_IDS:
+        ok, err_msg = check_subscription(uid)
+        if not ok:
+            await update.effective_message.reply_text(f"❌ {err_msg}")
+            return
+
+    if not context.args:
+        await update.effective_message.reply_text(
+            "🔎 *OSINT RECON*\nGunakan:\n• `/osint username_target`\n• `/osint email@domain.com`",
+            parse_mode="Markdown"
+        )
+        return
+
+    target = context.args[0].strip()
+    msg_wait = await update.effective_message.reply_text(
+        f"⏳ Menjalankan OSINT Recon untuk `{target}`...\n_(Sherlock / Maigret / Holehe)_",
+        parse_mode="Markdown"
+    )
+    loop = asyncio.get_running_loop()
+    res = await loop.run_in_executor(None, run_osint_recon, target, config.OUTPUT_DIR, str(uid))
+    if not res.get("success"):
+        await msg_wait.edit_text(f"❌ {res.get('message', 'Tidak ditemukan data.')}")
+        return
+
+    rows = res["results"]
+    preview_lines = [f"• *{r['site']}*: {r['url']}" for r in rows[:20]]
+    extra = f"\n_...dan {len(rows) - 20} lainnya di file CSV._" if len(rows) > 20 else ""
+    await msg_wait.edit_text(
+        f"✅ *OSINT Recon Selesai* (`{res['tool']}`)\n"
+        f"🎯 Target: `{res['target']}` ({res['kind']})\n"
+        f"📊 Ditemukan: *{res['count']}* hasil\n\n"
+        + "\n".join(preview_lines)
+        + extra,
+        parse_mode="Markdown",
+        disable_web_page_preview=True,
+    )
+    if res.get("csv_path") and os.path.exists(res["csv_path"]):
+        with open(res["csv_path"], "rb") as f:
+            await update.effective_message.reply_document(
+                document=f,
+                filename=os.path.basename(res["csv_path"]),
+                caption=f"📎 OSINT Report — {res['target']} ({res['count']} hasil)",
+            )
+
+
+async def scraper_status_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """[ADMIN] Cek status seluruh hybrid scraper, OSINT tools, cookies, dan Docker services."""
+    if update.effective_user.id not in config.ADMIN_IDS:
+        await update.effective_message.reply_text("⛔ Akses ditolak.")
+        return
+    st = get_engine_status()
+    pkgs = st["packages"]
+    pkg_lines = " ".join(f"{'✅' if ok else '❌'}`{name}`" for name, ok in pkgs.items())
+    ap = st["apify_tokens"]
+    teks = (
+        f"⚙️ *STATUS HYBRID SCRAPER & OSINT*\n"
+        f"• Mode: `{st['mode']}` | Proxy: {'✅' if st['proxy_configured'] else '⚪ Tidak diset'}\n"
+        f"• Cookies.txt (yt-dlp/gallery-dl): {'✅' if st['cookies_txt'] else '⚪ Kosong'}\n"
+        f"• Twitter/X Auth: {'✅' if st['twitter_auth'] else '⚪ Kosong'}\n"
+        f"• Instagram Auth: {'✅' if st['ig_auth'] else '⚪ Kosong'}\n"
+        f"• SearXNG ({st['searxng_url']}): {'✅ Aktif' if st['searxng_alive'] else '⚪ Tidak aktif'}\n"
+        f"• RSS-Bridge ({st['rss_bridge_url']}): {'✅ Aktif' if st['rss_bridge_alive'] else '⚪ Tidak aktif'}\n"
+        f"• Apify Fallback: TT={'✅' if ap['tiktok'] else '❌'} IG={'✅' if ap['instagram'] else '❌'} X={'✅' if ap['twitter'] else '❌'}\n\n"
+        f"📦 *Modul Terpasang:*\n{pkg_lines}"
+    )
+    await update.effective_message.reply_text(teks, parse_mode="Markdown")
+
+
+async def set_cookies_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """[ADMIN] Simpan file cookies.txt / twitter_cookies.json yang di-reply atau dikirim."""
+    if update.effective_user.id not in config.ADMIN_IDS:
+        await update.effective_message.reply_text("⛔ Akses ditolak.")
+        return
+    doc = update.effective_message.document
+    if not doc and update.effective_message.reply_to_message:
+        doc = update.effective_message.reply_to_message.document
+    if not doc:
+        await update.effective_message.reply_text(
+            "📎 Reply file `cookies.txt` atau `twitter_cookies.json` dengan `/set_cookies`, "
+            "atau kirim dokumen dengan caption `/set_cookies`.",
+            parse_mode="Markdown"
+        )
+        return
+    fname = (doc.file_name or "").lower()
+    if fname.endswith(".json"):
+        dest = get_twitter_cookies_path()
+    elif fname.endswith(".txt"):
+        dest = str(DATA_DIR / "cookies.txt")
+    else:
+        await update.effective_message.reply_text("❌ Format harus `.txt` (Netscape cookies) atau `.json` (Twitter cookies).")
+        return
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    tg_file = await context.bot.get_file(doc.file_id)
+    await tg_file.download_to_drive(dest)
+    await update.effective_message.reply_text(f"✅ Cookies disimpan ke `{dest}`.", parse_mode="Markdown")
+
+
 async def history_tiket(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id not in config.ADMIN_IDS:
         await update.effective_message.reply_text("Akses ditolak.")
@@ -1355,6 +1472,10 @@ def main():
     app.add_handler(CommandHandler("history_tiket",  history_tiket))
     app.add_handler(CommandHandler("historis_tiket", history_tiket))
     app.add_handler(CommandHandler("riwayat_tiket",  history_tiket))
+    app.add_handler(CommandHandler("osint",          osint_cmd))
+    app.add_handler(CommandHandler("scraper_status", scraper_status_cmd))
+    app.add_handler(CommandHandler("set_cookies",    set_cookies_cmd))
+    app.add_handler(MessageHandler(filters.Document.ALL & filters.CaptionRegex(r"^/set_cookies"), set_cookies_cmd))
     app.add_handler(conv_handler)
     app.add_handler(CallbackQueryHandler(menu_button_handler))
 

@@ -16,10 +16,16 @@ SQLAlchemy
 PyMySQL
 google-generativeai
 
-# Hybrid / Free Scrapers (Linux & Windows)
+# Hybrid / Free Scrapers & OSINT Suite (Linux & Windows)
 yt-dlp
 gallery-dl
 instaloader
 twscrape
 twikit
 playwright
+curl-cffi
+trafilatura
+scrapling
+sherlock-project
+maigret
+holehe

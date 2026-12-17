@@ -37,7 +37,7 @@ fpdf2==2.8.7
 # Charts
 matplotlib==3.11.0
 
-# Hybrid / Free Scrapers (Linux & Windows)
+# Hybrid / Free Scrapers & OSINT Suite (Linux & Windows)
 yt-dlp
 gallery-dl
 instaloader
@@ -45,3 +45,9 @@ twscrape
 twikit
 playwright
 nest_asyncio
+curl-cffi
+trafilatura
+scrapling
+sherlock-project
+maigret
+holehe

@@ -9,12 +9,19 @@ import feedparser
 import pandas as pd
 import pytz
 from datetime import datetime
+from pathlib import Path
 from urllib.parse import quote_plus, urlparse
 import sys
 
-# Menambahkan parent directory agar dapat mengimport config
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import config
+# Menambahkan parent directory agar dapat mengimport config & free_scrapers
+_bp_dir = Path(__file__).resolve().parent.parent
+_root_dir = _bp_dir.parent
+for _p in (str(_root_dir), str(_bp_dir)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import config  # noqa: E402
+from free_scrapers.discovery_free import enrich_news_dataframe  # noqa: E402
 
 logger = logging.getLogger("unified")
 WIB = pytz.timezone(config.TZ)
@@ -394,8 +401,12 @@ def scrape_news(keywords, limit, uid=""):
     if df.empty:
         return {"success": False, "message": "Tidak ada berita ditemukan."}
     df = df.head(limit)
+    try:
+        df = enrich_news_dataframe(df, max_enrich=min(15, len(df)))
+    except Exception as e:
+        logger.warning(f"[News] Enrich artikel dilewati: {e}")
     ts = now_wib().strftime("%Y%m%d_%H%M%S")
     safe_keyword = re.sub(r"[^a-zA-Z0-9_]", "_", "_".join(keywords) if isinstance(keywords, list) else keywords)[:40]
     path = os.path.join(config.OUTPUT_DIR, f"news_{safe_keyword}_{ts}_{uid}.csv")
     final_path = format_and_save_csv(df, path)
-    return {"success": True, "csv_path": final_path, "count": len(df), "df": df}
+    return {"success": True, "csv_path": final_path, "count": len(df), "source": "rss+trafilatura", "df": df}

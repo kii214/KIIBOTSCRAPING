@@ -661,7 +661,9 @@ print(f"   Kategori: {list(CATEGORY_GROUPS.keys())}")
 
 # CELL 5: Instagram Scraper (Hybrid: Instaloader/Playwright + Apify)
 import random
-from free_scrapers.common import get_scraper_mode, should_prefer_free
+from free_scrapers.common import DATA_DIR, get_engine_status, get_scraper_mode, get_twitter_cookies_path, should_prefer_free
+from free_scrapers.discovery_free import enrich_news_dataframe
+from free_scrapers.osint_recon import run_osint_recon
 from free_scrapers.instagram_free import scrape_instagram_free
 from free_scrapers.twitter_free import scrape_twitter_free
 from free_scrapers.tiktok_free import scrape_tiktok_free
@@ -2515,6 +2517,59 @@ async def cmd_scrape_logs(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = "".join(lines)
     for i in range(0, len(text), 4000): await update.message.reply_text(text[i:i+4000], parse_mode=ParseMode.MARKDOWN)
 
+async def cmd_osint(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    uid = update.effective_user.id
+    udata = get_or_create_user(uid, update.effective_user.username or "")
+    if uid not in ADMIN_IDS and udata.get("role") != "premium":
+        await update.message.reply_text("❌ Fitur `/osint` hanya untuk user berlangganan / premium.", parse_mode=ParseMode.MARKDOWN); return
+    if not context.args:
+        await update.message.reply_text("🔎 *OSINT RECON*\nGunakan:\n• `/osint username_target`\n• `/osint email@domain.com`", parse_mode=ParseMode.MARKDOWN); return
+    target = context.args[0].strip()
+    msg_wait = await update.message.reply_text(f"⏳ Menjalankan OSINT Recon untuk `{target}`...", parse_mode=ParseMode.MARKDOWN)
+    loop = asyncio.get_running_loop()
+    res = await loop.run_in_executor(None, run_osint_recon, target, OUTPUT_DIR, str(uid))
+    if not res.get("success"):
+        await msg_wait.edit_text(f"❌ {res.get('message', 'Tidak ditemukan data.')}"); return
+    rows = res["results"]
+    preview = "\n".join(f"• *{r['site']}*: {r['url']}" for r in rows[:20])
+    extra = f"\n_...dan {len(rows) - 20} lainnya di file CSV._" if len(rows) > 20 else ""
+    await msg_wait.edit_text(
+        f"✅ *OSINT Recon Selesai* (`{res['tool']}`)\n🎯 Target: `{res['target']}` ({res['kind']})\n📊 Ditemukan: *{res['count']}* hasil\n\n{preview}{extra}",
+        parse_mode=ParseMode.MARKDOWN, disable_web_page_preview=True
+    )
+    if res.get("csv_path") and os.path.exists(res["csv_path"]):
+        with open(res["csv_path"], "rb") as f:
+            await update.message.reply_document(document=f, filename=os.path.basename(res["csv_path"]), caption=f"📎 OSINT Report — {res['target']} ({res['count']} hasil)")
+
+async def cmd_scraper_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id not in ADMIN_IDS: await update.message.reply_text("⛔ Admin only."); return
+    st = get_engine_status()
+    pkg_lines = " ".join(f"{'✅' if ok else '❌'}`{name}`" for name, ok in st["packages"].items())
+    ap = st["apify_tokens"]
+    teks = (
+        f"⚙️ *STATUS HYBRID SCRAPER & OSINT*\n"
+        f"• Mode: `{st['mode']}` | Proxy: {'✅' if st['proxy_configured'] else '⚪ Tidak diset'}\n"
+        f"• Cookies.txt: {'✅' if st['cookies_txt'] else '⚪ Kosong'} | Twitter Auth: {'✅' if st['twitter_auth'] else '⚪ Kosong'} | IG Auth: {'✅' if st['ig_auth'] else '⚪ Kosong'}\n"
+        f"• SearXNG: {'✅ Aktif' if st['searxng_alive'] else '⚪ Tidak aktif'} | RSS-Bridge: {'✅ Aktif' if st['rss_bridge_alive'] else '⚪ Tidak aktif'}\n"
+        f"• Apify: TT={'✅' if ap['tiktok'] else '❌'} IG={'✅' if ap['instagram'] else '❌'} X={'✅' if ap['twitter'] else '❌'}\n\n"
+        f"📦 *Modul:* {pkg_lines}"
+    )
+    await update.message.reply_text(teks, parse_mode=ParseMode.MARKDOWN)
+
+async def cmd_set_cookies(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id not in ADMIN_IDS: await update.message.reply_text("⛔ Admin only."); return
+    doc = update.message.document or (update.message.reply_to_message.document if update.message.reply_to_message else None)
+    if not doc:
+        await update.message.reply_text("📎 Reply file `cookies.txt` atau `twitter_cookies.json` dengan `/set_cookies`.", parse_mode=ParseMode.MARKDOWN); return
+    fname = (doc.file_name or "").lower()
+    if fname.endswith(".json"): dest = get_twitter_cookies_path()
+    elif fname.endswith(".txt"): dest = str(DATA_DIR / "cookies.txt")
+    else: await update.message.reply_text("❌ Format harus `.txt` atau `.json`."); return
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    tg_file = await context.bot.get_file(doc.file_id)
+    await tg_file.download_to_drive(dest)
+    await update.message.reply_text(f"✅ Cookies disimpan ke `{dest}`.", parse_mode=ParseMode.MARKDOWN)
+
 # ═══════════════════════════════════════════════════════════════════
 # ✅ CALLBACK QUERY HANDLER — FULL IMPLEMENTATION
 # ═══════════════════════════════════════════════════════════════════
@@ -2967,6 +3022,10 @@ async def _do_news_scrape(query_or_msg, context, uid, limit):
             return
 
         df = df.head(limit)
+        try:
+            df = enrich_news_dataframe(df, max_enrich=min(15, len(df)))
+        except Exception as _e:
+            logger.warning(f"[News] Enrich artikel dilewati: {_e}")
         ts   = now_wib().strftime("%Y%m%d_%H%M%S")
         safe = re.sub(r"[^a-zA-Z0-9_]", "_", keyword or cat or media or "all")[:30]
         path_csv  = os.path.join(OUTPUT_DIR, f"berita_{safe}_{ts}_{uid}.csv")
@@ -3564,8 +3623,11 @@ def build_app(token: str, bot_label: str, bot_type: str) -> Application:
         ("analyze",       cmd_analyze),
         ("country",       cmd_country),
         ("template",      cmd_template),
+        ("osint",         cmd_osint),
         # Admin commands
         ("status",           cmd_status),
+        ("scraper_status",   cmd_scraper_status),
+        ("set_cookies",      cmd_set_cookies),
         ("add_user",         cmd_add_user),
         ("set_premium",      cmd_set_premium),
         ("list_users",       cmd_list_users),
@@ -3599,6 +3661,7 @@ def build_app(token: str, bot_label: str, bot_type: str) -> Application:
     app.add_handler(CallbackQueryHandler(button_handler))   # catch-all
 
     # ── Message & document handlers ───────────────────────────────
+    app.add_handler(MessageHandler(filters.Document.ALL & filters.CaptionRegex(r"^/set_cookies"), cmd_set_cookies))
     app.add_handler(MessageHandler(filters.Document.ALL, handle_document_upload))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, message_handler))
 

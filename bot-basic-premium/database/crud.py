@@ -14,7 +14,7 @@ import datetime
 _bp_root = Path(__file__).resolve().parent.parent
 sys.path.append(str(_bp_root))
 import config  # noqa: E402
-from database.models import UserSubscription, LogSubscription, ScheduledJob, SupportTicket  # noqa: E402
+from database.models import Base, UserSubscription, LogSubscription, ScheduledJob, SupportTicket  # noqa: E402
 
 
 def _resolve_db_uri(uri: str) -> str:
@@ -51,6 +51,11 @@ else:
 
 # expire_on_commit=False agar objek ORM tetap bisa diakses setelah session ditutup
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine, expire_on_commit=False)
+
+try:
+    Base.metadata.create_all(bind=engine)
+except Exception:
+    pass
 
 
 def get_user_subscription(uid: int):
@@ -164,6 +169,20 @@ def log_activity(uid: int, log_type: str, platform: str, data_count: int, tokens
         )
         session.add(log)
         session.commit()
+
+
+def get_user_logs(uid: int, limit: int = 5):
+    """Ambil log aktivitas terbaru milik user."""
+    with SessionLocal() as session:
+        logs = (
+            session.query(LogSubscription)
+            .filter(LogSubscription.uid == uid)
+            .order_by(LogSubscription.id.desc())
+            .limit(limit)
+            .all()
+        )
+        session.expunge_all()
+        return logs
 
 
 def get_all_users():

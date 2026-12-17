@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from free_scrapers.common import DATA_DIR, get_proxy_url, run_coro_sync
+from free_scrapers.discovery_free import search_searxng
 
 logger = logging.getLogger("unified")
 
@@ -207,4 +208,21 @@ def scrape_instagram_free(jenis: str, nilai: str, limit: int) -> dict[str, Any]:
                     return {"success": True, "items": pw_items, "source": "playwright", "message": ""}
             except Exception as pw_e:
                 logger.warning(f"[Instagram Free] Playwright fallback gagal: {pw_e}")
+        # Fallback discovery publik via SearXNG (jika container aktif)
+        sx_query = f"#{clean_val}" if jenis == "hashtag" else clean_val
+        sx = search_searxng(sx_query, site_filter="instagram.com", limit=limit)
+        if sx.get("success") and sx.get("results"):
+            sx_items = [
+                {
+                    "shortCode": "",
+                    "ownerUsername": clean_val if jenis == "profile" else "instagram",
+                    "caption": r["content"] or r["title"],
+                    "likesCount": 0,
+                    "commentsCount": 0,
+                    "timestamp": r.get("publishedDate") or "",
+                    "url": r["url"],
+                }
+                for r in sx["results"]
+            ]
+            return {"success": True, "items": sx_items[:limit], "source": "searxng", "message": ""}
         return {"success": False, "items": [], "source": "instaloader", "message": err_msg}

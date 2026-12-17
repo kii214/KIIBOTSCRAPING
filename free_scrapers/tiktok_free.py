@@ -8,7 +8,8 @@ import sys
 from typing import Any
 from urllib.parse import quote_plus
 
-from free_scrapers.common import get_proxy_url, run_coro_sync
+from free_scrapers.common import get_cookies_txt_path, get_proxy_url, run_coro_sync
+from free_scrapers.discovery_free import search_searxng
 
 logger = logging.getLogger("unified")
 
@@ -103,6 +104,9 @@ def _scrape_profile_ytdlp(username: str, limit: int) -> list[dict[str, Any]]:
     proxy = get_proxy_url()
     if proxy:
         ydl_opts["proxy"] = proxy
+    cookies_txt = get_cookies_txt_path()
+    if cookies_txt:
+        ydl_opts["cookiefile"] = cookies_txt
 
     items: list[dict[str, Any]] = []
     with YoutubeDL(ydl_opts) as ydl:
@@ -133,6 +137,9 @@ def _scrape_with_gallery_dl(url: str, limit: int) -> list[dict[str, Any]]:
     proxy = get_proxy_url()
     if proxy:
         cmd.extend(["--proxy", proxy])
+    cookies_txt = get_cookies_txt_path()
+    if cookies_txt:
+        cmd.extend(["--cookies", cookies_txt])
     cmd.append(url)
 
     try:
@@ -346,6 +353,24 @@ def scrape_tiktok_free(scrape_type: str, keyword: str, limit: int) -> dict[str, 
             items = run_coro_sync(_scrape_playwright_tiktok(tag_url, limit))
             if items:
                 return {"success": True, "items": items[:limit], "source": "playwright", "message": ""}
+            sx = search_searxng(f"#{clean_tag}", site_filter="tiktok.com", limit=limit)
+            if sx.get("success") and sx.get("results"):
+                sx_items = [
+                    {
+                        "id": "",
+                        "text": r["content"] or r["title"],
+                        "diggCount": 0,
+                        "commentCount": 0,
+                        "shareCount": 0,
+                        "playCount": 0,
+                        "createTime": r.get("publishedDate") or "",
+                        "webVideoUrl": r["url"],
+                        "authorMeta": {"name": "tiktok", "id": ""},
+                        "musicMeta": {"musicName": "", "musicAuthor": ""},
+                    }
+                    for r in sx["results"]
+                ]
+                return {"success": True, "items": sx_items[:limit], "source": "searxng", "message": ""}
             return {"success": False, "items": [], "source": "playwright", "message": f"Tidak ada data hashtag #{clean_tag}."}
 
         if scrape_type == "trending":
@@ -353,6 +378,24 @@ def scrape_tiktok_free(scrape_type: str, keyword: str, limit: int) -> dict[str, 
             items = run_coro_sync(_scrape_playwright_tiktok(search_url, limit))
             if items:
                 return {"success": True, "items": items[:limit], "source": "playwright", "message": ""}
+            sx = search_searxng(kw, site_filter="tiktok.com", limit=limit)
+            if sx.get("success") and sx.get("results"):
+                sx_items = [
+                    {
+                        "id": "",
+                        "text": r["content"] or r["title"],
+                        "diggCount": 0,
+                        "commentCount": 0,
+                        "shareCount": 0,
+                        "playCount": 0,
+                        "createTime": r.get("publishedDate") or "",
+                        "webVideoUrl": r["url"],
+                        "authorMeta": {"name": "tiktok", "id": ""},
+                        "musicMeta": {"musicName": "", "musicAuthor": ""},
+                    }
+                    for r in sx["results"]
+                ]
+                return {"success": True, "items": sx_items[:limit], "source": "searxng", "message": ""}
             return {"success": False, "items": [], "source": "playwright", "message": f"Pencarian TikTok '{kw}' tidak mengembalikan data (kemungkinan verifikasi/captcha TikTok)."}
 
         return {"success": False, "items": [], "source": "free", "message": f"Jenis scrape tidak dikenal: {scrape_type}"}
