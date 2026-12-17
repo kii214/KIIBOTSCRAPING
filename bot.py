@@ -254,7 +254,7 @@ def get_start_logs(filter_today=False, limit=30):
     if filter_today:
         today = today_wib_str()
         logs = [l for l in logs if l.get("date") == today]
-    return logs[-limit:][::-1]
+    return logs[:limit]
 
 def clear_start_logs():
     db.logs_clear("start_logs")
@@ -268,7 +268,7 @@ def record_scrape_log(uid, username, first_name, scrape_type, keyword, limit, re
     })
 
 def load_scrape_log():
-    return db.logs("scrape_logs")[::-1]
+    return db.logs("scrape_logs")
 
 def record_scrape_history(uid, keyword, limit, extra=None):
     u = get_or_create_user(uid)
@@ -1246,8 +1246,8 @@ async def process_executive_summary_twitter(csv_path, keyword, years_back):
         df = df.rename(columns={k: v for k, v in col_map.items() if k in df.columns and v not in df.columns})
         for c in ["judul", "sumber", "ringkasan", "link", "tanggal"]:
             if c not in df.columns: df[c] = "-"
-        charts = generate_charts(df, keyword, "twitter", output_dir)
-        pdf    = generate_news_pdf(df, keyword, charts, output_dir)
+        charts = generate_charts(df, keyword, "twitter", OUTPUT_DIR)
+        pdf    = generate_news_pdf(df, keyword, charts, OUTPUT_DIR)
         return charts, pdf, None
     except Exception as e:
         return None, None, str(e)
@@ -1267,10 +1267,11 @@ async def process_analyze_csv(csv_path, country_choice):
         total_country = len(df_country)
         if df_country.empty: return {"success": False, "error": f"Tidak ada data untuk negara {country}."}
         # Chart
-        chart_paths = generate_charts(df_country, country_filter, "analyze", output_dir)
+        chart_paths = generate_charts(df_country, country_filter, "analyze", OUTPUT_DIR)
         chart_path  = chart_paths[0] if chart_paths else ""
         # PDF
-        pdf_path = generate_news_pdf(df_country, f"{keyword} ({country})", chart_paths, output_dir)
+        base_kw  = os.path.splitext(os.path.basename(csv_path))[0]
+        pdf_path = generate_news_pdf(df_country, f"{base_kw} ({country})", chart_paths, OUTPUT_DIR)
         return {"success": True, "country": country, "total_all": total_all, "total_country": total_country,
                 "chart_path": chart_path, "pdf_path": pdf_path}
     except Exception as e:

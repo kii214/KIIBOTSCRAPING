@@ -1018,7 +1018,11 @@ def main():
     # Admin Handlers (WAJIB DI ATAS AGAR TIDAK TERTABRAK HANDLER USER)
     application.add_handler(CommandHandler("close", handle_close_cmd))
     application.add_handler(CommandHandler("mytickets", my_tickets_cmd))
-    application.add_handler(MessageHandler(filters.REPLY, handle_admin_reply))
+    _reply_filter = filters.REPLY & ~filters.COMMAND
+    _admin_scope = filters.User(user_id=config.ADMIN_IDS)
+    if ADMIN_GROUP_ID:
+        _admin_scope = _admin_scope | filters.Chat(chat_id=ADMIN_GROUP_ID)
+    application.add_handler(MessageHandler(_reply_filter & _admin_scope, handle_admin_reply))
     application.add_handler(CommandHandler("reply", handle_admin_reply_cmd))
     application.add_handler(CommandHandler("ping", ping_cmd))
 

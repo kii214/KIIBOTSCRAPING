@@ -877,11 +877,12 @@ async def _run_scrape_and_send(bot, uid, user_data):
     txt_path  = ""
     if df is not None and not df.empty and file_path:
         try:
+            base_path = os.path.splitext(file_path)[0]
             if fmt in ("fmt_json", "fmt_all"):
-                json_path = file_path.replace(".csv", ".json") if ".csv" in file_path else file_path + ".json"
+                json_path = f"{base_path}.json"
                 df.to_json(json_path, orient="records", force_ascii=False)
             if fmt in ("fmt_txt", "fmt_all") and tier == "premium":
-                txt_path = file_path.replace(".csv", ".txt") if ".csv" in file_path else file_path + ".txt"
+                txt_path = f"{base_path}.txt"
                 df.to_csv(txt_path, sep="\t", index=False)
         except Exception as e:
             logger.error(f"Gagal generate format tambahan: {e}")

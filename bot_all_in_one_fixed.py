@@ -254,7 +254,7 @@ def get_start_logs(filter_today=False, limit=30):
     if filter_today:
         today = today_wib_str()
         logs = [l for l in logs if l.get("date") == today]
-    return logs[-limit:][::-1]
+    return logs[:limit]
 
 def clear_start_logs():
     db.logs_clear("start_logs")
@@ -268,7 +268,7 @@ def record_scrape_log(uid, username, first_name, scrape_type, keyword, limit, re
     })
 
 def load_scrape_log():
-    return db.logs("scrape_logs")[::-1]
+    return db.logs("scrape_logs")
 
 def record_scrape_history(uid, keyword, limit, extra=None):
     u = get_or_create_user(uid)
@@ -1246,8 +1246,8 @@ async def process_executive_summary_twitter(csv_path, keyword, years_back):
         df = df.rename(columns={k: v for k, v in col_map.items() if k in df.columns and v not in df.columns})
         for c in ["judul", "sumber", "ringkasan", "link", "tanggal"]:
             if c not in df.columns: df[c] = "-"
-        charts = generate_charts(df, keyword, "twitter", output_dir)
-        pdf    = generate_news_pdf(df, keyword, charts, output_dir)
+        charts = generate_charts(df, keyword, "twitter", OUTPUT_DIR)
+        pdf    = generate_news_pdf(df, keyword, charts, OUTPUT_DIR)
         return charts, pdf, None
     except Exception as e:
         return None, None, str(e)
@@ -1267,10 +1267,11 @@ async def process_analyze_csv(csv_path, country_choice):
         total_country = len(df_country)
         if df_country.empty: return {"success": False, "error": f"Tidak ada data untuk negara {country}."}
         # Chart
-        chart_paths = generate_charts(df_country, country_filter, "analyze", output_dir)
+        chart_paths = generate_charts(df_country, country_filter, "analyze", OUTPUT_DIR)
         chart_path  = chart_paths[0] if chart_paths else ""
         # PDF
-        pdf_path = generate_news_pdf(df_country, f"{keyword} ({country})", chart_paths, output_dir)
+        base_kw  = os.path.splitext(os.path.basename(csv_path))[0]
+        pdf_path = generate_news_pdf(df_country, f"{base_kw} ({country})", chart_paths, OUTPUT_DIR)
         return {"success": True, "country": country, "total_all": total_all, "total_country": total_country,
                 "chart_path": chart_path, "pdf_path": pdf_path}
     except Exception as e:
@@ -2402,32 +2403,6 @@ async def cmd_list_users(update: Update, context: ContextTypes.DEFAULT_TYPE):
         
     if current_chunk:
         await update.message.reply_text(current_chunk, parse_mode=ParseMode.HTML)
-
-async def cmd_list_users(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if update.effective_user.id not in ADMIN_IDS: await update.message.reply_text("⛔ Admin only."); return
-    if update.effective_chat.type != "private" and _get_bot_type(context) != "news": return
-    d = list_all_users()
-    if not d: await update.message.reply_text("📭 Belum ada user."); return
-    premium_count = sum(1 for u in d.values() if u.get("role") == "premium")
-    trial_count   = sum(1 for u in d.values() if u.get("package") == "trial")
-    lines = [f"👥 *Daftar User ({len(d)} total | 💎{premium_count} premium | ⚡{trial_count} trial):*\n"]
-    for uid, info in d.items():
-        icon  = "💎" if info.get("role") == "premium" else "🆓"
-        pkg   = " ⚡" if info.get("package") == "trial" else ""
-        uname = escape_md(info.get("username", ""))
-        uname = f"@{uname}" if uname != "-" else "-"
-        tp = get_all_platform_tokens(info)
-        tp_str = " | ".join(f"{p[:2].upper()}:{tp.get(p,0)}" for p in PLATFORM_KEYS if tp.get(p,0) > 0) or "0 token"
-        lines.append(f"{icon}{pkg} `{uid}` {uname} | {tp_str}\n")
-    
-    current_chunk = ""
-    for line in lines:
-        if len(current_chunk) + len(line) > 3800:
-            await update.message.reply_text(current_chunk, parse_mode=ParseMode.MARKDOWN)
-            current_chunk = ""
-        current_chunk += line
-    if current_chunk:
-        await update.message.reply_text(current_chunk, parse_mode=ParseMode.MARKDOWN)
 
 async def cmd_reset_token(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id not in ADMIN_IDS: await update.message.reply_text("⛔ Admin only."); return
