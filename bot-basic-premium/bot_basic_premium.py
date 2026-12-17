@@ -41,6 +41,12 @@ from free_scrapers.data_formatter import (
     friendly_error,
 )
 from free_scrapers.osint_recon import run_osint_recon
+from free_scrapers.tg_helpers import (
+    edit_safe_md,
+    reply_safe_md,
+    sanitize_filename,
+    send_safe_md,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("bot_main")
@@ -174,7 +180,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # Format pre-filled message untuk admin
         cur_uname = user.username or f"user_{uid}"
         admin_msg = (
-            f"Halo Admin, saya tertarik untuk berlangganan Bot Warung OSINT.\n\n"
+            f"Halo Admin, saya tertarik untuk berlangganan Bot KIIBOT.\n\n"
             f"Berikut data saya:\n"
             f"- User ID: {uid}\n"
             f"- Username: @{cur_uname}\n"
@@ -246,7 +252,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     markup  = _build_main_keyboard(tier)
 
     if update.message:
-        await update.effective_message.reply_text(teks, reply_markup=markup, parse_mode="Markdown")
+        await reply_safe_md(update.effective_message, teks, reply_markup=markup, parse_mode="Markdown")
         import time
         now_ts = time.time()
         last_notif = context.user_data.get("last_start_notif", 0)
@@ -262,7 +268,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             except Exception as e:
                 logger.error(f"Gagal kirim notif start ke admin group: {e}")
     else:
-        await update.callback_query.edit_message_text(teks, reply_markup=markup, parse_mode="Markdown")
+        await edit_safe_md(update.callback_query, teks, reply_markup=markup, parse_mode="Markdown")
 
     return ConversationHandler.END
 
@@ -277,15 +283,17 @@ async def menu_button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE
     if data == "menu_cs":
         cs_bot = config.CS_BOT_USERNAME or "cswarungosintbot"
         keyboard = [[InlineKeyboardButton("💬 Hubungi CS Bot", url=f"https://t.me/{cs_bot}")]]
-        await query.edit_message_text(
+        await edit_safe_md(
+            query,
             "🛡️ *PUSAT BANTUAN & LAYANAN KLIEN*\n\n"
             "Layanan Customer Support kami tersedia melalui bot terpisah yang didukung oleh AI 24/7 dan Tim Live Agent.\n\n"
-            f"👉 Silakan hubungi: @{cs_bot}",
+            f"👉 Silakan hubungi: @{esc_md(cs_bot)}",
             parse_mode="Markdown",
             reply_markup=InlineKeyboardMarkup(keyboard)
         )
     elif data == "menu_help":
-        await query.edit_message_text(
+        await edit_safe_md(
+            query,
             "❓ *BANTUAN PENGGUNAAN BOT*\n\n"
             "📌 *Cara Scraping:*\n"
             "1. Tekan tombol *Mulai Scraping* lalu pilih platform.\n"
@@ -387,7 +395,8 @@ async def menu_button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE
             parse_mode="Markdown"
         )
     elif data == "menu_osint":
-        await query.edit_message_text(
+        await edit_safe_md(
+            query,
             "🔎 *OSINT RECON (USERNAME & EMAIL)*\n\n"
             "Lacak jejak akun publik lintas ratusan platform atau cek layanan terdaftar dari sebuah email:\n\n"
             "• Username: `/osint username_target`\n"
@@ -720,9 +729,9 @@ async def _process_limit(limit: int, update: Update, context: ContextTypes.DEFAU
     )
 
     if query:
-        await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
+        await edit_safe_md(query, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
     else:
-        await update.effective_message.reply_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
+        await reply_safe_md(update.effective_message, text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
         
     return STATE_FORMAT
 
@@ -799,7 +808,7 @@ async def _show_confirm_dialog(query, context):
         "instagram": "📸 Instagram",
     }.get(platform, platform)
 
-    kw_display = ", ".join(keywords)
+    kw_display = esc_md(", ".join(keywords))
     years_str  = f"\n• Periode : {years_back} tahun ke belakang" if years_back > 0 else ""
     fmt_label  = {"fmt_xlsx": "Excel (.xlsx)", "fmt_csv": "CSV", "fmt_json": "JSON", "fmt_txt": "Plain Text", "fmt_all": "Semua Format"}.get(fmt, fmt)
     exec_label = f"Ya (Bahasa {'Indonesia' if lang=='id' else 'English'})" if exec_yes else "Tidak"
@@ -819,7 +828,7 @@ async def _show_confirm_dialog(query, context):
             InlineKeyboardButton("❌ Batal",               callback_data="confirm_no"),
         ]
     ]
-    await query.edit_message_text(confirm_text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
+    await edit_safe_md(query, confirm_text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
     return STATE_CONFIRM
 
 # STATE_CONFIRM
@@ -910,10 +919,7 @@ async def _run_scrape_and_send(bot, uid, user_data):
         brief_text = build_scrape_brief(
             df, platform=platform, keyword=kw_str, source_engine=src_engine, requested=limit
         )
-        try:
-            await bot.send_message(chat_id=uid, text=brief_text, parse_mode="Markdown")
-        except Exception:
-            await bot.send_message(chat_id=uid, text=brief_text.replace("*", "").replace("`", ""))
+        await send_safe_md(bot, uid, brief_text, parse_mode="Markdown")
     else:
         await bot.send_message(chat_id=uid, text="⏳ Scraping selesai! Menyiapkan dan mengirim file...")
 
@@ -1090,9 +1096,10 @@ async def broadcast_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     count = 0
     for u in active_users:
         try:
-            await context.bot.send_message(
+            await send_safe_md(
+                context.bot,
                 chat_id=u.uid,
-                text=f"📢 *PENGUMUMAN PENTING*\n\n{pesan}\n\n_— Admin Warung OSINT_",
+                text=f"📢 *PENGUMUMAN PENTING*\n\n{esc_md(pesan)}\n\n_— Admin KIIBOT_",
                 parse_mode="Markdown"
             )
             count += 1
@@ -1207,7 +1214,7 @@ async def list_users(update: Update, context: ContextTypes.DEFAULT_TYPE):
     teks += "\n💎 PREMIUM (VVIP)\n"
     for i, u in enumerate(premium_active, 1): teks += fmt_user(i, u)
     teks += f"\n━━━━━━━━━━━━━━━━━━━━━━\n📊 Total: {len(basic_active)} Basic | {len(premium_active)} Premium"
-    await update.effective_message.reply_text(teks)
+    await reply_safe_md(update.effective_message, teks, parse_mode=None)
 
 async def activate_sub(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id not in config.ADMIN_IDS:
@@ -1217,6 +1224,8 @@ async def activate_sub(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.effective_message.reply_text("Format: /activate_sub <uid>"); return
     
     uid = int(args[0])
+    if not crud.get_user_subscription(uid):
+        await update.effective_message.reply_text(f"❌ User `{uid}` tidak ditemukan di database.", parse_mode="Markdown"); return
     crud.activate_subscription(uid)
     msg = f"✅ Langganan UID `{uid}` telah *diaktifkan*."
     await update.effective_message.reply_text(msg, parse_mode="Markdown")
@@ -1230,6 +1239,8 @@ async def deactivate_sub(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.effective_message.reply_text("Format: /deactivate_sub <uid>"); return
         
     uid = int(args[0])
+    if not crud.get_user_subscription(uid):
+        await update.effective_message.reply_text(f"❌ User `{uid}` tidak ditemukan di database.", parse_mode="Markdown"); return
     crud.deactivate_subscription(uid)
     msg = f"✅ Langganan UID `{uid}` telah *dinonaktifkan*."
     await update.effective_message.reply_text(msg, parse_mode="Markdown")
@@ -1303,7 +1314,7 @@ async def list_tiket(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"   ├ Waktu : {waktu}\n"
             f"   └ Pesan : {esc_md((t.message or '')[:100])}...\n\n"
         )
-    await update.effective_message.reply_text(teks, parse_mode="Markdown")
+    await reply_safe_md(update.effective_message, teks, parse_mode="Markdown")
 
 async def osint_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Unified OSINT Recon: /osint <username_atau_email>."""
@@ -1322,20 +1333,22 @@ async def osint_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     target = context.args[0].strip()
-    msg_wait = await update.effective_message.reply_text(
-        f"⏳ Menjalankan OSINT Recon untuk `{target}`...\n_(Sherlock / Maigret / Holehe)_",
+    msg_wait = await reply_safe_md(
+        update.effective_message,
+        f"⏳ Menjalankan OSINT Recon untuk `{esc_md(target)}`...\n_(Sherlock / Maigret / Holehe)_",
         parse_mode="Markdown"
     )
     loop = asyncio.get_running_loop()
     res = await loop.run_in_executor(None, run_osint_recon, target, config.OUTPUT_DIR, str(uid))
     if not res.get("success"):
-        await msg_wait.edit_text(f"❌ {res.get('message', 'Tidak ditemukan data.')}")
+        await edit_safe_md(msg_wait, f"❌ {res.get('message', 'Tidak ditemukan data.')}", parse_mode=None)
         return
 
     rows = res["results"]
-    preview_lines = [f"• *{esc_md(r['site'])}*: {esc_md(r['url'])}" for r in rows[:20]]
+    preview_lines = [f"• *{esc_md(r['site'])}*: `{r['url']}`" for r in rows[:20]]
     extra = f"\n_...dan {len(rows) - 20} lainnya di file CSV._" if len(rows) > 20 else ""
-    await msg_wait.edit_text(
+    await edit_safe_md(
+        msg_wait,
         f"✅ *OSINT Recon Selesai* (`{esc_md(res['tool'])}`)\n"
         f"🎯 Target: `{esc_md(res['target'])}` ({res['kind']})\n"
         f"📊 Ditemukan: *{res['count']}* hasil\n\n"
@@ -1368,12 +1381,12 @@ async def scraper_status_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE)
         f"• Cookies.txt (yt-dlp/gallery-dl): {'✅' if st['cookies_txt'] else '⚪ Kosong'}\n"
         f"• Twitter/X Auth: {'✅' if st['twitter_auth'] else '⚪ Kosong'}\n"
         f"• Instagram Auth: {'✅' if st['ig_auth'] else '⚪ Kosong'}\n"
-        f"• SearXNG ({st['searxng_url']}): {'✅ Aktif' if st['searxng_alive'] else '⚪ Tidak aktif'}\n"
-        f"• RSS-Bridge ({st['rss_bridge_url']}): {'✅ Aktif' if st['rss_bridge_alive'] else '⚪ Tidak aktif'}\n"
+        f"• SearXNG ({esc_md(st['searxng_url'])}): {'✅ Aktif' if st['searxng_alive'] else '⚪ Tidak aktif'}\n"
+        f"• RSS-Bridge ({esc_md(st['rss_bridge_url'])}): {'✅ Aktif' if st['rss_bridge_alive'] else '⚪ Tidak aktif'}\n"
         f"• Apify Fallback: TT={'✅' if ap['tiktok'] else '❌'} IG={'✅' if ap['instagram'] else '❌'} X={'✅' if ap['twitter'] else '❌'}\n\n"
         f"📦 *Modul Terpasang:*\n{pkg_lines}"
     )
-    await update.effective_message.reply_text(teks, parse_mode="Markdown")
+    await reply_safe_md(update.effective_message, teks, parse_mode="Markdown")
 
 
 async def set_cookies_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1391,7 +1404,10 @@ async def set_cookies_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             parse_mode="Markdown"
         )
         return
-    fname = (doc.file_name or "").lower()
+    if doc.file_size and doc.file_size > 5 * 1024 * 1024:
+        await update.effective_message.reply_text("❌ File cookies terlalu besar (maks 5 MB).")
+        return
+    fname = sanitize_filename(doc.file_name or "", default="cookies").lower()
     if fname.endswith(".json"):
         dest = get_twitter_cookies_path()
     elif fname.endswith(".txt"):
@@ -1402,7 +1418,7 @@ async def set_cookies_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     tg_file = await context.bot.get_file(doc.file_id)
     await tg_file.download_to_drive(dest)
-    await update.effective_message.reply_text(f"✅ Cookies disimpan ke `{dest}`.", parse_mode="Markdown")
+    await reply_safe_md(update.effective_message, f"✅ Cookies disimpan ke `{dest}`.", parse_mode="Markdown")
 
 
 async def history_tiket(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1431,12 +1447,12 @@ async def history_tiket(update: Update, context: ContextTypes.DEFAULT_TYPE):
             
         teks += (
             f"*{i}. {t.ticket_id}*\n"
-            f"   ├ Dari  : {t.username} (UID: `{t.uid}`)\n"
+            f"   ├ Dari  : {esc_md(t.username)} (UID: `{t.uid}`)\n"
             f"   ├ Waktu : {waktu}\n"
-            f"   ├ Admin : {admin_uname}\n"
-            f"   └ Laporan : {laporan}\n\n"
+            f"   ├ Admin : {esc_md(admin_uname)}\n"
+            f"   └ Laporan : {esc_md(laporan)}\n\n"
         )
-    await update.effective_message.reply_text(teks, parse_mode="Markdown")
+    await reply_safe_md(update.effective_message, teks, parse_mode="Markdown")
 
 # ──────────────────────────────────────────────────────────────────
 # main()

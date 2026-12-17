@@ -18,6 +18,7 @@ _root_dir = str(Path(__file__).resolve().parent.parent)
 if _root_dir not in sys.path:
     sys.path.insert(0, _root_dir)
 from free_scrapers.data_formatter import esc_md  # noqa: E402
+from free_scrapers.tg_helpers import edit_safe_md, reply_safe_md, send_safe_md  # noqa: E402
 
 # Pastikan direktori logs ada sebelum FileHandler dibuat
 os.makedirs("logs", exist_ok=True)
@@ -83,7 +84,7 @@ async def start_cs(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ]
     ]
     
-    await update.effective_message.reply_text(teks, parse_mode="Markdown", reply_markup=InlineKeyboardMarkup(keyboard))
+    await reply_safe_md(update.effective_message, teks, parse_mode="Markdown", reply_markup=InlineKeyboardMarkup(keyboard))
 
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -102,7 +103,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # Cek apakah user sedang berada di state WAIT_TICKET_MSG
     if context.user_data.get('state') == 'WAIT_TICKET_MSG':
         context.user_data['state'] = None
-        category = context.user_data.get('ticket_category', 'Lainnya')
+        category = context.user_data.get('ticket_category') or 'Lainnya'
         context.user_data['ticket_category'] = None
         
         username_display = f"@{user.username}" if user.username else user.first_name
@@ -110,12 +111,13 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             uid=uid,
             username=username_display,
             tier=tier,
-            subject=f"[{context.user_data.get('ticket_category', 'Lainnya')}] Permintaan Live Agent",
+            subject=f"[{category}] Permintaan Live Agent",
             message=pesan,
-            category=context.user_data.get('ticket_category', 'Lainnya')
+            category=category
         )
         
-        await update.effective_message.reply_text(
+        await reply_safe_md(
+            update.effective_message,
             f"✅ *Pesan Diterima*\n\n"
             f"Mohon ditunggu, kami sedang mencari agent admin yang tersedia (Tiket ID: `{ticket_id}`).",
             parse_mode="Markdown"
@@ -129,15 +131,16 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 admin_text = (
                     f"🚨 *TIKET BARU MASUK* 🚨 {admin_tags}\n\n"
                     f"🎫 *ID:* `{ticket_id}`\n"
-                    f"💎 *Tier:* {tier.upper()}\n"
-                    f"📑 *Kategori:* {category}\n\n"
+                    f"💎 *Tier:* {esc_md(tier.upper())}\n"
+                    f"📑 *Kategori:* {esc_md(category)}\n\n"
                     f"_Tiket ini belum ada yang menangani. Siapa cepat dia dapat._"
                 )
                 
                 keyboard = [[InlineKeyboardButton("🙋‍♂️ Ambil Tiket (Claim)", callback_data=f"claim_{ticket_id}_{update.effective_message.message_id}")]]
                 reply_markup = InlineKeyboardMarkup(keyboard)
                 
-                await context.bot.send_message(
+                await send_safe_md(
+                    context.bot,
                     chat_id=ADMIN_GROUP_ID,
                     text=admin_text,
                     parse_mode="Markdown",
@@ -174,7 +177,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         parse_mode="Markdown"
                     )
                 else:
-                    await context.bot.send_message(
+                    await send_safe_md(
+                        context.bot,
                         chat_id=assigned_admin_id,
                         text=admin_text,
                         parse_mode="Markdown"
@@ -186,7 +190,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.effective_message.reply_text("⏳ Pesan tersimpan. Mohon tunggu sebentar, tiket Anda sedang dicarikan admin yang kosong.")
             if ADMIN_GROUP_ID:
                 try:
-                    await context.bot.send_message(
+                    await send_safe_md(
+                        context.bot,
                         chat_id=ADMIN_GROUP_ID,
                         text=(
                             f"⚠️ *Pesan Susulan (Belum Di-Claim)*\n"
@@ -231,10 +236,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         history = history[-20:]
     context.user_data["history"] = history
 
-    try:
-        await update.effective_message.reply_text(jawaban_ai, parse_mode="Markdown")
-    except Exception:
-        await update.effective_message.reply_text(jawaban_ai)
+    await reply_safe_md(update.effective_message, jawaban_ai, parse_mode="Markdown")
 
 
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -282,7 +284,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ticket_id = parts[1]
         rating = int(parts[2])
         crud.update_ticket_rating(ticket_id, rating)
-        await query.edit_message_text(f"{query.message.text}\n\n🙏 *Terima kasih!* Penilaian {rating} Bintang Anda telah disimpan.", parse_mode="Markdown")
+        await edit_safe_md(query, f"{esc_md(query.message.text)}\n\n🙏 *Terima kasih!* Penilaian {rating} Bintang Anda telah disimpan.", parse_mode="Markdown")
         return
 
     if data.startswith('reopen_'):
@@ -317,7 +319,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if getattr(ticket, 'assigned_admin_id', None):
             await query.answer("⚠️ Tiket ini sudah diambil oleh admin lain.", show_alert=True)
             # Update UI to show who took it
-            await query.edit_message_text(f"{query.message.text}\n\n👨‍💻 *Tiket Telah Diambil*", parse_mode="Markdown")
+            await edit_safe_md(query, f"{esc_md(query.message.text)}\n\n👨‍💻 *Tiket Telah Diambil*", parse_mode="Markdown")
             return
             
         admin_id = update.effective_user.id
@@ -325,9 +327,10 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         
         success = crud.assign_ticket(ticket_id, admin_id)
         if success:
-            await query.edit_message_text(
-                f"{query.message.text}\n\n"
-                f"👨‍💻 *Di-handle oleh:* {admin_name}",
+            await edit_safe_md(
+                query,
+                f"{esc_md(query.message.text)}\n\n"
+                f"👨‍💻 *Di-handle oleh:* {esc_md(admin_name)}",
                 parse_mode="Markdown"
             )
             
@@ -335,12 +338,13 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 admin_text = (
                     f"📨 *TIKET BARU DIAMBIL*\n\n"
                     f"🎫 *ID Tiket:* `{ticket_id}`\n"
-                    f"👤 *Dari:* {ticket.username} (ID: `{ticket.uid}`)\n"
-                    f"💎 *Tier:* {ticket.tier}\n\n"
-                    f"📝 *Pesan Utama:*\n{ticket.message}\n\n"
+                    f"👤 *Dari:* {esc_md(ticket.username)} (ID: `{ticket.uid}`)\n"
+                    f"💎 *Tier:* {esc_md(ticket.tier)}\n\n"
+                    f"📝 *Pesan Utama:*\n{esc_md(ticket.message)}\n\n"
                     f"💡 _Balas pesan ini langsung untuk chat dengan user. Ketik /close saat selesai._"
                 )
-                await context.bot.send_message(
+                await send_safe_md(
+                    context.bot,
                     chat_id=admin_id,
                     text=admin_text,
                     parse_mode="Markdown"
@@ -406,7 +410,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         faq_responses = {
             "faq_scrape": (
                 "🔍 *Panduan Scraping Data*\n\n"
-                "Proses scraping di Warung OSINT sangat mudah. Berikut langkah-langkahnya:\n"
+                "Proses scraping di KIIBOT sangat mudah. Berikut langkah-langkahnya:\n"
                 "1. Buka bot utama dan ketik `/start`.\n"
                 "2. Klik tombol *Mulai Scraping* dan pilih platform (News, TikTok, Twitter/X, Instagram).\n"
                 "3. Masukkan target keyword, username, atau hashtag.\n"
@@ -514,15 +518,15 @@ async def my_tickets_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         lines.append(
             f"\n🎫 `{t.ticket_id}`\n"
-            f"👤 {t.username} | {tier_badge}\n"
-            f"📝 _{preview}_\n"
+            f"👤 {esc_md(t.username)} | {tier_badge}\n"
+            f"📝 _{esc_md(preview)}_\n"
             f"⏱ Dibuka: {durasi}\n"
             f"📊 Status: {status_badge}"
         )
 
     lines.append(f"\n{'━' * 28}\n💡 _Reply pesan tiket di DM Anda untuk membalas user._")
 
-    await update.effective_message.reply_text("\n".join(lines), parse_mode="Markdown")
+    await reply_safe_md(update.effective_message, "\n".join(lines), parse_mode="Markdown")
 
 async def handle_admin_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # Proses pesan jika berada di grup admin ATAU di DM salah satu admin
@@ -558,7 +562,7 @@ async def handle_admin_reply(update: Update, context: ContextTypes.DEFAULT_TYPE)
     
     ticket = crud.get_ticket(ticket_id)
     if not ticket or ticket.status == 'closed':
-        await update.effective_message.reply_text(f"❌ Tiket `{ticket_id}` sudah ditutup atau tidak ditemukan.")
+        await update.effective_message.reply_text(f"❌ Tiket `{ticket_id}` sudah ditutup atau tidak ditemukan.", parse_mode="Markdown")
         return
 
     uid = ticket.uid
@@ -572,13 +576,14 @@ async def handle_admin_reply(update: Update, context: ContextTypes.DEFAULT_TYPE)
         crud.close_ticket_with_report(ticket_id, admin_real_uname, title, proof)
         
         try:
-            await context.bot.send_message(
+            await send_safe_md(
+                context.bot,
                 chat_id=uid,
                 text=(
                     f"✅ *Tiket Selesai*\n\n"
                     f"Terima kasih sudah menghubungi admin, kami selalu siap sedia untuk melayani Anda.\n\n"
                     f"🎫 *Ticket ID:* `{ticket_id}`\n"
-                    f"📝 *Laporan Akhir:* {title}\n\n"
+                    f"📝 *Laporan Akhir:* {esc_md(title)}\n\n"
                     f"Bagaimana pelayanan kami terkait tiket ini? Silakan berikan penilaian Anda di bawah ini:"
                 ),
                 parse_mode="Markdown",
@@ -597,17 +602,18 @@ async def handle_admin_reply(update: Update, context: ContextTypes.DEFAULT_TYPE)
                     ]
                 ])
             )
-            await update.effective_message.reply_text(f"✅ Tiket `{ticket_id}` berhasil ditutup.")
+            await update.effective_message.reply_text(f"✅ Tiket `{ticket_id}` berhasil ditutup.", parse_mode="Markdown")
             
             # Beri notifikasi ke Grup Utama
             if ADMIN_GROUP_ID and update.effective_chat.id != ADMIN_GROUP_ID:
-                await context.bot.send_message(
+                await send_safe_md(
+                    context.bot,
                     chat_id=ADMIN_GROUP_ID,
                     text=(
                         f"✅ *TIKET SELESAI*\n\n"
                         f"🎫 *ID Tiket:* `{ticket_id}`\n"
-                        f"👨‍💻 *Diselesaikan Oleh:* {admin_real_uname}\n"
-                        f"📝 *Laporan Akhir:* {title} | {proof}"
+                        f"👨‍💻 *Diselesaikan Oleh:* {esc_md(admin_real_uname)}\n"
+                        f"📝 *Laporan Akhir:* {esc_md(title)} | {esc_md(proof)}"
                     ),
                     parse_mode="Markdown"
                 )
@@ -630,11 +636,11 @@ async def handle_admin_reply(update: Update, context: ContextTypes.DEFAULT_TYPE)
             if is_first_reply:
                 user_msg = (
                     f"🎉 *Selamat, agent telah ditemukan!*\n"
-                    f"Agent yang merespons: {admin_alias}\n\n"
-                    f"💬 *Balasan Agent:*\n{admin_msg}"
+                    f"Agent yang merespons: {esc_md(admin_alias)}\n\n"
+                    f"💬 *Balasan Agent:*\n{esc_md(admin_msg)}"
                 )
             else:
-                user_msg = f"💬 *Balasan Agent ({admin_alias}):*\n{admin_msg}"
+                user_msg = f"💬 *Balasan Agent ({esc_md(admin_alias)}):*\n{esc_md(admin_msg)}"
                 
             if update.effective_message.photo or update.effective_message.video or update.effective_message.document or update.effective_message.voice:
                 await context.bot.copy_message(
@@ -645,7 +651,8 @@ async def handle_admin_reply(update: Update, context: ContextTypes.DEFAULT_TYPE)
                     parse_mode="Markdown"
                 )
             else:
-                await context.bot.send_message(
+                await send_safe_md(
+                    context.bot,
                     chat_id=uid,
                     text=user_msg,
                     parse_mode="Markdown"
@@ -685,7 +692,7 @@ async def handle_admin_reply_cmd(update: Update, context: ContextTypes.DEFAULT_T
 
     ticket = crud.get_ticket(ticket_id)
     if not ticket or ticket.status == 'closed':
-        await update.effective_message.reply_text(f"❌ Tiket `{ticket_id}` sudah ditutup atau tidak ditemukan.")
+        await update.effective_message.reply_text(f"❌ Tiket `{ticket_id}` sudah ditutup atau tidak ditemukan.", parse_mode="Markdown")
         return
 
     uid = ticket.uid
@@ -697,18 +704,19 @@ async def handle_admin_reply_cmd(update: Update, context: ContextTypes.DEFAULT_T
         if is_first_reply:
             user_msg = (
                 f"🎉 *Selamat, agent telah ditemukan!*\n"
-                f"Agent yang merespons: {admin_alias}\n\n"
-                f"💬 *Balasan Agent:*\n{admin_msg}"
+                f"Agent yang merespons: {esc_md(admin_alias)}\n\n"
+                f"💬 *Balasan Agent:*\n{esc_md(admin_msg)}"
             )
         else:
-            user_msg = f"💬 *Balasan Agent ({admin_alias}):*\n{admin_msg}"
+            user_msg = f"💬 *Balasan Agent ({esc_md(admin_alias)}):*\n{esc_md(admin_msg)}"
             
-        await context.bot.send_message(
+        await send_safe_md(
+            context.bot,
             chat_id=uid,
             text=user_msg,
             parse_mode="Markdown"
         )
-        await update.effective_message.reply_text(f"✅ Balasan berhasil dikirim ke tiket `{ticket_id}`.")
+        await update.effective_message.reply_text(f"✅ Balasan berhasil dikirim ke tiket `{ticket_id}`.", parse_mode="Markdown")
     except Exception as e:
         logger.error(f"Gagal mengirim pesan admin ke user via /reply: {e}")
         await update.effective_message.reply_text("⚠️ Gagal mengirim pesan ke user.")
@@ -741,7 +749,7 @@ async def handle_close_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         
     ticket = crud.get_ticket(ticket_id)
     if not ticket or ticket.status == 'closed':
-        await update.effective_message.reply_text(f"❌ Tiket `{ticket_id}` sudah ditutup atau tidak ditemukan.")
+        await update.effective_message.reply_text(f"❌ Tiket `{ticket_id}` sudah ditutup atau tidak ditemukan.", parse_mode="Markdown")
         return
 
     admin_user = update.effective_user
@@ -755,13 +763,14 @@ async def handle_close_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     
     uid = ticket.uid
     try:
-        await context.bot.send_message(
+        await send_safe_md(
+                context.bot,
                 chat_id=uid,
                 text=(
                     f"✅ *Tiket Selesai*\n\n"
                     f"Terima kasih sudah menghubungi admin, kami selalu siap sedia untuk melayani Anda.\n\n"
                     f"🎫 *Ticket ID:* `{ticket_id}`\n"
-                    f"📝 *Laporan Akhir:* {title}\n\n"
+                    f"📝 *Laporan Akhir:* {esc_md(title)}\n\n"
                     f"Bagaimana pelayanan kami terkait tiket ini? Silakan berikan penilaian Anda di bawah ini:"
                 ),
                 parse_mode="Markdown",
@@ -780,17 +789,18 @@ async def handle_close_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     ]
                 ])
             )
-        await update.effective_message.reply_text(f"✅ Tiket `{ticket_id}` berhasil ditutup.")
+        await update.effective_message.reply_text(f"✅ Tiket `{ticket_id}` berhasil ditutup.", parse_mode="Markdown")
         
         # Beri notifikasi ke Grup Utama
         if ADMIN_GROUP_ID and update.effective_chat.id != ADMIN_GROUP_ID:
-            await context.bot.send_message(
+            await send_safe_md(
+                context.bot,
                 chat_id=ADMIN_GROUP_ID,
                 text=(
                     f"✅ *TIKET SELESAI*\n\n"
                     f"🎫 *ID Tiket:* `{ticket_id}`\n"
-                    f"👨‍💻 *Diselesaikan Oleh:* {admin_real_uname}\n"
-                    f"📝 *Laporan Akhir:* {title} | {proof}"
+                    f"👨‍💻 *Diselesaikan Oleh:* {esc_md(admin_real_uname)}\n"
+                    f"📝 *Laporan Akhir:* {esc_md(title)} | {esc_md(proof)}"
                 ),
                 parse_mode="Markdown"
             )
@@ -818,14 +828,15 @@ async def check_unclaimed_tickets(context: ContextTypes.DEFAULT_TYPE):
             preview = (ticket.message[:100] + "...") if len(ticket.message) > 100 else ticket.message
             tier_badge = "💎 PREMIUM" if ticket.tier == 'premium' else "👑 BASIC"
 
-            await context.bot.send_message(
+            await send_safe_md(
+                context.bot,
                 chat_id=ADMIN_GROUP_ID,
                 text=(
                     f"⏰ *TIKET BELUM DIAMBIL!* {admin_tags}\n\n"
                     f"🎫 `{ticket.ticket_id}` sudah *{config.TICKET_UNCLAIMED_PING_MINUTES} menit* "
                     f"tidak ada yang handle!\n"
-                    f"👤 {ticket.username} | {tier_badge}\n"
-                    f"📝 _{preview}_"
+                    f"👤 {esc_md(ticket.username)} | {tier_badge}\n"
+                    f"📝 _{esc_md(preview)}_"
                 ),
                 parse_mode="Markdown",
                 reply_markup=InlineKeyboardMarkup([[
@@ -860,14 +871,15 @@ async def check_unclaimed_tickets(context: ContextTypes.DEFAULT_TYPE):
             )
             
             # Ping juga ke grup admin agar admin lain tahu
-            await context.bot.send_message(
+            await send_safe_md(
+                context.bot,
                 chat_id=ADMIN_GROUP_ID,
                 text=(
                     f"⚠️ *TIKET MENGGANTUNG!* {admin_mention}\n\n"
                     f"🎫 `{ticket.ticket_id}` sudah *{config.TICKET_UNCLAIMED_PING_MINUTES} menit* "
-                    f"belum dibalas oleh {admin_alias}!\n"
-                    f"👤 {ticket.username}\n"
-                    f"📝 _{preview}_"
+                    f"belum dibalas oleh {esc_md(admin_alias)}!\n"
+                    f"👤 {esc_md(ticket.username)}\n"
+                    f"📝 _{esc_md(preview)}_"
                 ),
                 parse_mode="Markdown"
             )
@@ -894,8 +906,9 @@ async def check_user_inactivity(context: ContextTypes.DEFAULT_TYPE):
     )
     for ticket in warn_tickets:
         try:
-            display_name = ticket.username or "Kak"
-            await context.bot.send_message(
+            display_name = esc_md(ticket.username or "Kak")
+            await send_safe_md(
+                context.bot,
                 chat_id=ticket.uid,
                 text=(
                     f"👋 *Halo {display_name}, masih ada di sana?*\n\n"
@@ -939,12 +952,13 @@ async def check_user_inactivity(context: ContextTypes.DEFAULT_TYPE):
 
             # Notif ke ADMIN yang handle (jika ada)
             if ticket.assigned_admin_id:
-                await context.bot.send_message(
+                await send_safe_md(
+                    context.bot,
                     chat_id=ticket.assigned_admin_id,
                     text=(
                         f"🔒 *Tiket Auto-Closed*\n\n"
                         f"🎫 `{ticket.ticket_id}`\n"
-                        f"👤 {ticket.username}\n"
+                        f"👤 {esc_md(ticket.username)}\n"
                         f"Alasan: User tidak respon dalam {int(close_minutes)} menit."
                     ),
                     parse_mode="Markdown"
@@ -952,11 +966,12 @@ async def check_user_inactivity(context: ContextTypes.DEFAULT_TYPE):
 
             # Notif ke GRUP ADMIN
             if ADMIN_GROUP_ID:
-                await context.bot.send_message(
+                await send_safe_md(
+                    context.bot,
                     chat_id=ADMIN_GROUP_ID,
                     text=(
                         f"🔒 *TIKET AUTO-CLOSED*\n\n"
-                        f"🎫 `{ticket.ticket_id}` | {ticket.username}\n"
+                        f"🎫 `{ticket.ticket_id}` | {esc_md(ticket.username)}\n"
                         f"Alasan: User tidak respon dalam {int(close_minutes)} menit."
                     ),
                     parse_mode="Markdown"

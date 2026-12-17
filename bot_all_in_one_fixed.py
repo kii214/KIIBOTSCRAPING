@@ -38,6 +38,10 @@ from config import (
     TOKEN_SATUAN, TOKEN_BASIC, TOKEN_PREMIUM, TOKEN_PACKAGES, TRIAL_TOKENS,
     COUNTRY_OPTIONS, PLATFORM_KEYS, PLATFORM_LABELS,
 )
+from free_scrapers.tg_helpers import (
+    send_safe_md, reply_safe_md, edit_safe_md,
+    sanitize_filename, handle_telegram_error,
+)
 
 print("✅ Konfigurasi berhasil dimuat dari .env!")
 print(f"   Telegram tokens  : {len(TELEGRAM_BOT_TOKENS)}")
@@ -298,7 +302,8 @@ def home(): return "Unified bot alive", 200
 def health(): return {"status": "ok", "time": now_wib_str()}, 200
 
 def keep_alive_start():
-    Thread(target=lambda: app_keep.run(host="0.0.0.0", port=KEEP_ALIVE_PORT), daemon=True).start()
+    host = os.getenv("KEEP_ALIVE_HOST", "127.0.0.1")
+    Thread(target=lambda: app_keep.run(host=host, port=KEEP_ALIVE_PORT), daemon=True).start()
 
 init_admin_default_tokens()
 print("✅ Core imports & utilities siap!")
@@ -1923,9 +1928,9 @@ logger = logging.getLogger("unified")
 async def notify_admin(context, message: str):
     for admin_id in ADMIN_IDS:
         try:
-            await context.bot.send_message(chat_id=admin_id, text=message, parse_mode=ParseMode.MARKDOWN)
-        except Exception:
-            pass
+            await send_safe_md(context.bot, admin_id, message, parse_mode=ParseMode.MARKDOWN)
+        except Exception as e:
+            logger.debug(f"Skip notify_admin {admin_id}: {e}")
 
 # ─── Helpers ────────────────────────────────────────────────────────
 def _get_bot_type(context) -> str:
@@ -1935,7 +1940,7 @@ def _get_bot_label(context) -> str:
     return context.bot_data.get("bot_label", "Bot")
 
 def _build_guest_blocked_msg(user_id, username=""):
-    uname = f"@{username}" if username else f"ID: `{user_id}`"
+    uname = f"@{escape_md(username)}" if username else f"ID: `{user_id}`"
     return (
         f"🔐 *Akses Terbatas!*\n\nHai {uname}!\n"
         f"Fitur ini khusus untuk *member berbayar*.\n\n"
@@ -1959,14 +1964,14 @@ async def _show_harga_token(message, user_id, username="", bot_type="tiktok"):
     p_premium = TOKEN_PREMIUM[0]
 
     lines = [
-        f"💳 *HARGA TOKEN — {bot_lbl}*",
-        f"🔒 Token ini *HANYA* berlaku di bot *{bot_lbl}*",
+        f"💳 *HARGA TOKEN — {escape_md(bot_lbl)}*",
+        f"🔒 Token ini *HANYA* berlaku di bot *{escape_md(bot_lbl)}*",
         "",
         "═══════════════════════════════",
         "🪙 *1. PAKET Pay-Per-Use (PPU)*",
         "_Tidak ada minimum pembelian — beli sesuai kebutuhan_",
-        f"  • 1 Token = {rp(50_000)} = {DATA_PER_TOKEN} data",
-        "_Layanan: Respon standar Warung OSINT_",
+        f"  • 1 Token = {rp(PRICE_PER_TOKEN)} = {DATA_PER_TOKEN} data",
+        "_Layanan: Respon standar KIIBOT_",
         "",
         "═══════════════════════════════",
         "📊 *2. PAKET BASIC (Bulanan)*",
@@ -1995,7 +2000,7 @@ async def _show_harga_token(message, user_id, username="", bot_type="tiktok"):
         [InlineKeyboardButton(f"📩 Order Token {bot_lbl}", url=f"https://t.me/{ADMIN_USERNAME}?text={pesan}")],
         [InlineKeyboardButton("📊 Cek Saldo Token Saya", callback_data="menu_cek_token")],
     ]
-    await message.reply_text(teks, parse_mode=ParseMode.MARKDOWN, reply_markup=InlineKeyboardMarkup(kb))
+    await reply_safe_md(message, teks, parse_mode=ParseMode.MARKDOWN, reply_markup=InlineKeyboardMarkup(kb))
 
 def _main_menu_kb(bot_type: str):
     if bot_type == "news":
@@ -2071,9 +2076,10 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     is_premium = role == "premium" or uid in ADMIN_IDS
     pkg        = data.get("package", "regular")
     trial_note = "\n⚡ *Anda sedang berada di paket TRIAL*" if pkg == "trial" and is_premium else ""
-    uname_str  = f"@{user.username}" if user.username else user.first_name or str(uid)
+    uname_str  = f"@{escape_md(user.username)}" if user.username else escape_md(user.first_name or str(uid))
+    safe_fname = escape_md(user.first_name or "Pengguna")
     await notify_admin(context,
-        f"🔔 *[{bot_label}]* User /start\n"
+        f"🔔 *[{escape_md(bot_label)}]* User /start\n"
         f"👤 {uname_str} (`{uid}`)\n"
         f"💎 Status: {'Premium' if is_premium else 'Guest'}\n"
         f"🕐 {now_wib_str()}"
@@ -2086,8 +2092,8 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         pkg_label = "TRIAL" if pkg == "trial" else ("ADMIN" if pkg == "admin" else "PREMIUM")
         trial_note2 = "  ⚡ *[TRIAL]*" if pkg == "trial" else ""
         msg = (
-            f"{bot_icon} *{bot_label}*\n{sep}\n"
-            f"👋 Halo, *{user.first_name or 'Pengguna'}*!{trial_note}\n"
+            f"{bot_icon} *{escape_md(bot_label)}*\n{sep}\n"
+            f"👋 Halo, *{safe_fname}*!{trial_note}\n"
             f"👤 Status : 💎 *{pkg_label}*\n"
             f"🆔 User ID: `{uid}`\n"
             f"🪙 Token  : *{tokens:,}* token  ({tokens * DATA_PER_TOKEN:,} data)\n"
@@ -2097,8 +2103,8 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         kb = _main_menu_kb(bot_type)
     else:
         msg = (
-            f"{bot_icon} *{bot_label}*\n{sep}\n"
-            f"👋 Halo, *{user.first_name or 'Pengguna'}*!\n"
+            f"{bot_icon} *{escape_md(bot_label)}*\n{sep}\n"
+            f"👋 Halo, *{safe_fname}*!\n"
             f"👤 Status : 🆓 *GUEST*\n"
             f"🆔 User ID: `{uid}`\n"
             f"{sep}\n"
@@ -2106,7 +2112,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"💰 1 Token = Rp {PRICE_PER_TOKEN:,} = {DATA_PER_TOKEN} data"
         )
         kb = [[InlineKeyboardButton("💰 Lihat Harga Token", callback_data="menu_beli")]]
-    await update.message.reply_text(msg, parse_mode=ParseMode.MARKDOWN, reply_markup=InlineKeyboardMarkup(kb))
+    await reply_safe_md(update.message, msg, parse_mode=ParseMode.MARKDOWN, reply_markup=InlineKeyboardMarkup(kb))
 
 # ─── /menu ──────────────────────────────────────────────────────────
 async def cmd_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2134,8 +2140,9 @@ async def cmd_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     else:
         status = "👤 🆓 *GUEST*  |  Belum punya token"
         kb = [[InlineKeyboardButton("💰 Beli Token", callback_data="menu_beli")]]
-    await update.message.reply_text(
-        f"{icon} *{bot_label} — MENU UTAMA*\n{sep}\n{status}\n{sep}\n*Pilih menu:*",
+    await reply_safe_md(
+        update.message,
+        f"{icon} *{escape_md(bot_label)} — MENU UTAMA*\n{sep}\n{status}\n{sep}\n*Pilih menu:*",
         parse_mode=ParseMode.MARKDOWN, reply_markup=InlineKeyboardMarkup(kb)
     )
 
@@ -2284,9 +2291,10 @@ async def cmd_cek_token(update: Update, context: ContextTypes.DEFAULT_TYPE):
             lines.append(f"  {icon} {lbl2}")
             lines.append(f"       *{t:,}* token  ({t * DATA_PER_TOKEN:,} data)")
         lines += [sep, f"🆔 `{uid}`"]
-        await update.message.reply_text("\n".join(lines), parse_mode=ParseMode.MARKDOWN)
+        await reply_safe_md(update.message, "\n".join(lines), parse_mode=ParseMode.MARKDOWN)
     else:
-        await update.message.reply_text(
+        await reply_safe_md(
+            update.message,
             f"📊 *STATUS TOKEN*\n{sep}\n"
             f"👤 Status: 🆓 *GUEST*\n"
             f"🪙 Token : *0*\n"
@@ -2305,9 +2313,9 @@ async def cmd_history(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not history: await update.message.reply_text("📭 Belum ada riwayat."); return
     lines = ["📋 *Riwayat 5 Scrape Terakhir:*\n"]
     for i, entry in enumerate(history[:5], 1):
-        kws = ", ".join(entry.get("keywords", ["-"]))
+        kws = escape_md(", ".join(entry.get("keywords", ["-"])))
         lines.append(f"{i}. `{kws}` — {entry.get('limit','-')} data | {entry.get('timestamp','-')}\n")
-    await update.message.reply_text("\n".join(lines), parse_mode=ParseMode.MARKDOWN)
+    await reply_safe_md(update.message, "\n".join(lines), parse_mode=ParseMode.MARKDOWN)
 
 async def cmd_executive(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_chat.type != "private" and _get_bot_type(context) != "news": return
@@ -2511,7 +2519,9 @@ async def cmd_broadcast(update: Update, context: ContextTypes.DEFAULT_TYPE):
     sukses = blocked = gagal = 0
     import asyncio
     for uid in d:
-        try: await context.bot.send_message(chat_id=int(uid), text=pesan); sukses += 1
+        try:
+            await send_safe_md(context.bot, int(uid), pesan, parse_mode=None)
+            sukses += 1
         except Exception as e:
             err = str(e).lower()
             if "blocked" in err or "forbidden" in err: blocked += 1
@@ -2534,11 +2544,11 @@ async def cmd_start_logs(update: Update, context: ContextTypes.DEFAULT_TYPE):
     current_chunk = ""
     for line in lines:
         if len(current_chunk) + len(line) > 3800:
-            await update.message.reply_text(current_chunk, parse_mode=ParseMode.MARKDOWN)
+            await reply_safe_md(update.message, current_chunk, parse_mode=ParseMode.MARKDOWN)
             current_chunk = ""
         current_chunk += line
     if current_chunk:
-        await update.message.reply_text(current_chunk, parse_mode=ParseMode.MARKDOWN)
+        await reply_safe_md(update.message, current_chunk, parse_mode=ParseMode.MARKDOWN)
 
 async def cmd_start_logs_today(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id not in ADMIN_IDS: await update.message.reply_text("⛔ Admin only."); return
@@ -2554,11 +2564,11 @@ async def cmd_start_logs_today(update: Update, context: ContextTypes.DEFAULT_TYP
     current_chunk = ""
     for line in lines:
         if len(current_chunk) + len(line) > 3800:
-            await update.message.reply_text(current_chunk, parse_mode=ParseMode.MARKDOWN)
+            await reply_safe_md(update.message, current_chunk, parse_mode=ParseMode.MARKDOWN)
             current_chunk = ""
         current_chunk += line
     if current_chunk:
-        await update.message.reply_text(current_chunk, parse_mode=ParseMode.MARKDOWN)
+        await reply_safe_md(update.message, current_chunk, parse_mode=ParseMode.MARKDOWN)
 
 async def cmd_clear_start_logs(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id not in ADMIN_IDS: await update.message.reply_text("⛔ Admin only."); return
@@ -2582,11 +2592,11 @@ async def cmd_scrape_logs(update: Update, context: ContextTypes.DEFAULT_TYPE):
     current_chunk = ""
     for line in lines:
         if len(current_chunk) + len(line) > 3800:
-            await update.message.reply_text(current_chunk, parse_mode=ParseMode.MARKDOWN)
+            await reply_safe_md(update.message, current_chunk, parse_mode=ParseMode.MARKDOWN)
             current_chunk = ""
         current_chunk += line
     if current_chunk:
-        await update.message.reply_text(current_chunk, parse_mode=ParseMode.MARKDOWN)
+        await reply_safe_md(update.message, current_chunk, parse_mode=ParseMode.MARKDOWN)
 
 async def cmd_osint(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
@@ -2596,16 +2606,17 @@ async def cmd_osint(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not context.args:
         await update.message.reply_text("🔎 *OSINT RECON*\nGunakan:\n• `/osint username_target`\n• `/osint email@domain.com`", parse_mode=ParseMode.MARKDOWN); return
     target = context.args[0].strip()
-    msg_wait = await update.message.reply_text(f"⏳ Menjalankan OSINT Recon untuk `{target}`...", parse_mode=ParseMode.MARKDOWN)
+    msg_wait = await reply_safe_md(update.message, f"⏳ Menjalankan OSINT Recon untuk `{escape_md(target)}`...", parse_mode=ParseMode.MARKDOWN)
     loop = asyncio.get_running_loop()
     res = await loop.run_in_executor(None, run_osint_recon, target, OUTPUT_DIR, str(uid))
     if not res.get("success"):
-        await msg_wait.edit_text(f"❌ {res.get('message', 'Tidak ditemukan data.')}"); return
+        await edit_safe_md(msg_wait, f"❌ {res.get('message', 'Tidak ditemukan data.')}", parse_mode=None); return
     rows = res["results"]
-    preview = "\n".join(f"• *{r['site']}*: {r['url']}" for r in rows[:20])
+    preview = "\n".join(f"• *{escape_md(r['site'])}*: `{r['url']}`" for r in rows[:20])
     extra = f"\n_...dan {len(rows) - 20} lainnya di file CSV._" if len(rows) > 20 else ""
-    await msg_wait.edit_text(
-        f"✅ *OSINT Recon Selesai* (`{res['tool']}`)\n🎯 Target: `{res['target']}` ({res['kind']})\n📊 Ditemukan: *{res['count']}* hasil\n\n{preview}{extra}",
+    await edit_safe_md(
+        msg_wait,
+        f"✅ *OSINT Recon Selesai* (`{escape_md(res['tool'])}`)\n🎯 Target: `{escape_md(res['target'])}` ({res['kind']})\n📊 Ditemukan: *{res['count']}* hasil\n\n{preview}{extra}",
         parse_mode=ParseMode.MARKDOWN, disable_web_page_preview=True
     )
     if res.get("csv_path") and os.path.exists(res["csv_path"]):
@@ -2625,21 +2636,23 @@ async def cmd_scraper_status(update: Update, context: ContextTypes.DEFAULT_TYPE)
         f"• Apify: TT={'✅' if ap['tiktok'] else '❌'} IG={'✅' if ap['instagram'] else '❌'} X={'✅' if ap['twitter'] else '❌'}\n\n"
         f"📦 *Modul:* {pkg_lines}"
     )
-    await update.message.reply_text(teks, parse_mode=ParseMode.MARKDOWN)
+    await reply_safe_md(update.message, teks, parse_mode=ParseMode.MARKDOWN)
 
 async def cmd_set_cookies(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id not in ADMIN_IDS: await update.message.reply_text("⛔ Admin only."); return
     doc = update.message.document or (update.message.reply_to_message.document if update.message.reply_to_message else None)
     if not doc:
         await update.message.reply_text("📎 Reply file `cookies.txt` atau `twitter_cookies.json` dengan `/set_cookies`.", parse_mode=ParseMode.MARKDOWN); return
-    fname = (doc.file_name or "").lower()
+    if doc.file_size and doc.file_size > 5 * 1024 * 1024:
+        await update.message.reply_text("❌ File cookies terlalu besar (maks 5 MB)."); return
+    fname = sanitize_filename(doc.file_name or "", default="cookies").lower()
     if fname.endswith(".json"): dest = get_twitter_cookies_path()
     elif fname.endswith(".txt"): dest = str(DATA_DIR / "cookies.txt")
     else: await update.message.reply_text("❌ Format harus `.txt` atau `.json`."); return
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     tg_file = await context.bot.get_file(doc.file_id)
     await tg_file.download_to_drive(dest)
-    await update.message.reply_text(f"✅ Cookies disimpan ke `{dest}`.", parse_mode=ParseMode.MARKDOWN)
+    await reply_safe_md(update.message, f"✅ Cookies disimpan ke `{dest}`.", parse_mode=ParseMode.MARKDOWN)
 
 # ═══════════════════════════════════════════════════════════════════
 # ✅ CALLBACK QUERY HANDLER — FULL IMPLEMENTATION
@@ -2695,7 +2708,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             context.user_data.pop("last_platform", None)
         except Exception as e:
             logger.exception(f"Post-scrape summary error: {e}")
-            await query.edit_message_text(f"❌ Error memproses summary: {e}")
+            await edit_safe_md(query, f"❌ {friendly_error(e)}", parse_mode=None)
         return
 
     # ── post_scrape_skip ──────────────────────────────────────────
@@ -2703,7 +2716,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data.pop("last_csv_path", None)
         context.user_data.pop("last_keyword", None)
         context.user_data.pop("last_platform", None)
-        await query.edit_message_text("⏭ Summary dilewati. Ketik /menu untuk lanjut.")
+        await edit_safe_md(query, "⏭ Summary dilewati. Ketik /menu untuk lanjut.", parse_mode=None)
         return
 
     # ── noop ──────────────────────────────────────────────────────
@@ -2713,17 +2726,17 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # ── scrape_cancel ─────────────────────────────────────────────
     if data_str == "scrape_cancel":
         context.user_data.clear()
-        await query.edit_message_text("❌ Dibatalkan. Ketik /menu untuk mulai lagi.")
+        await edit_safe_md(query, "❌ Dibatalkan. Ketik /menu untuk mulai lagi.", parse_mode=None)
         return
 
     # ── order_token ───────────────────────────────────────────────
     if data_str == "order_token":
-        await _show_harga_token(query.message, uid, query.from_user.username or "")
+        await _show_harga_token(query.message, uid, query.from_user.username or "", bot_type)
         return
 
     # ── menu_beli ─────────────────────────────────────────────────
     if data_str == "menu_beli":
-        await _show_harga_token(query.message, uid, query.from_user.username or "")
+        await _show_harga_token(query.message, uid, query.from_user.username or "", bot_type)
         return
 
     # ── menu_cek_token ────────────────────────────────────────────
@@ -2753,9 +2766,10 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 lines.append(f"  {icon} {lbl2}")
                 lines.append(f"       *{t:,}* token  ({t * DATA_PER_TOKEN:,} data)")
             lines += [sep, f"🆔 `{uid}`"]
-            await query.edit_message_text("\n".join(lines), parse_mode=ParseMode.MARKDOWN)
+            await edit_safe_md(query, "\n".join(lines), parse_mode=ParseMode.MARKDOWN)
         else:
-            await query.edit_message_text(
+            await edit_safe_md(
+                query,
                 f"📊 *STATUS TOKEN*\n{sep}\n"
                 f"👤 Status: 🆓 *GUEST*\n"
                 f"🪙 Token : *0*\n"
@@ -2768,14 +2782,14 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # ── menu_history ──────────────────────────────────────────────
     if data_str == "menu_history":
         if not is_premium:
-            await query.edit_message_text("🔐 Fitur riwayat hanya untuk member premium."); return
+            await edit_safe_md(query, "🔐 Fitur riwayat hanya untuk member premium.", parse_mode=None); return
         history = udata.get("scrape_history", [])
-        if not history: await query.edit_message_text("📭 Belum ada riwayat."); return
+        if not history: await edit_safe_md(query, "📭 Belum ada riwayat.", parse_mode=None); return
         lines = ["📋 *Riwayat 5 Scrape Terakhir:*\n"]
         for i, entry in enumerate(history[:5], 1):
-            kws = ", ".join(entry.get("keywords", ["-"]))
+            kws = escape_md(", ".join(entry.get("keywords", ["-"])))
             lines.append(f"{i}. `{kws}` — {entry.get('limit','-')} data | {entry.get('timestamp','-')}\n")
-        await query.edit_message_text("\n".join(lines), parse_mode=ParseMode.MARKDOWN)
+        await edit_safe_md(query, "\n".join(lines), parse_mode=ParseMode.MARKDOWN)
         return
 
     # ── menu_executive ────────────────────────────────────────────
@@ -3066,10 +3080,7 @@ async def _send_ketengan_result(msg_ref, context, uid, platform: str, keyword: s
             f"📊 Data: *{result.get('count', 0)}* dari {limit}\n"
             + "\n".join(lines_extra)
         )
-    try:
-        await msg_ref.edit_text(caption, parse_mode=ParseMode.MARKDOWN)
-    except Exception:
-        await msg_ref.edit_text(caption.replace("*", "").replace("`", ""))
+    await edit_safe_md(msg_ref, caption, parse_mode=ParseMode.MARKDOWN)
 
     got = result.get("count", 0)
     src_tag = f" | Engine: {src_engine}" if src_engine else ""
@@ -3114,10 +3125,10 @@ async def _do_news_scrape(query_or_msg, context, uid, limit):
     # Mulai scraping
     status_txt = f"⏳ *Scraping berita...*\n📂 Media: {esc_md(media or cat or 'Semua')}\n🔑 Keyword: {esc_md(keyword or '(semua)')}\n📊 Target: {limit} data"
     if is_edit:
-        await query_or_msg.edit_message_text(status_txt, parse_mode=ParseMode.MARKDOWN)
+        await edit_safe_md(query_or_msg, status_txt, parse_mode=ParseMode.MARKDOWN)
         msg_ref = query_or_msg.message
     else:
-        msg_ref = await query_or_msg.reply_text(status_txt, parse_mode=ParseMode.MARKDOWN)
+        msg_ref = await reply_safe_md(query_or_msg, status_txt, parse_mode=ParseMode.MARKDOWN)
 
     try:
         # Tentukan sources
@@ -3180,10 +3191,10 @@ async def _do_tiktok_scrape(query_or_msg, context, uid, limit):
 
     status_txt = f"⏳ *Scraping TikTok...*\n🔑 Keyword: {esc_md(keyword)}\n📊 Target: {limit} data"
     if is_edit:
-        await query_or_msg.edit_message_text(status_txt, parse_mode=ParseMode.MARKDOWN)
+        await edit_safe_md(query_or_msg, status_txt, parse_mode=ParseMode.MARKDOWN)
         msg_ref = query_or_msg.message
     else:
-        msg_ref = await query_or_msg.reply_text(status_txt, parse_mode=ParseMode.MARKDOWN)
+        msg_ref = await reply_safe_md(query_or_msg, status_txt, parse_mode=ParseMode.MARKDOWN)
 
     try:
         if is_multi:
@@ -3224,10 +3235,10 @@ async def _do_ig_scrape(query_or_msg, context, uid, limit):
 
     status_txt = f"⏳ *Scraping Instagram...*\n🔑 Target: {esc_md(keyword)}\n📊 Target: {limit} data"
     if is_edit:
-        await query_or_msg.edit_message_text(status_txt, parse_mode=ParseMode.MARKDOWN)
+        await edit_safe_md(query_or_msg, status_txt, parse_mode=ParseMode.MARKDOWN)
         msg_ref = query_or_msg.message
     else:
-        msg_ref = await query_or_msg.reply_text(status_txt, parse_mode=ParseMode.MARKDOWN)
+        msg_ref = await reply_safe_md(query_or_msg, status_txt, parse_mode=ParseMode.MARKDOWN)
 
     try:
         if is_multi:
@@ -3268,10 +3279,10 @@ async def _do_twitter_scrape(query_or_msg, context, uid, limit):
 
     status_txt = f"⏳ *Scraping Twitter/X...*\n🔑 Keyword: {esc_md(keyword)}\n📊 Target: {limit} data"
     if is_edit:
-        await query_or_msg.edit_message_text(status_txt, parse_mode=ParseMode.MARKDOWN)
+        await edit_safe_md(query_or_msg, status_txt, parse_mode=ParseMode.MARKDOWN)
         msg_ref = query_or_msg.message
     else:
-        msg_ref = await query_or_msg.reply_text(status_txt, parse_mode=ParseMode.MARKDOWN)
+        msg_ref = await reply_safe_md(query_or_msg, status_txt, parse_mode=ParseMode.MARKDOWN)
 
     try:
         if is_multi:
@@ -3315,8 +3326,9 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         keyword = "" if text == "-" else text
         context.user_data["scrape_keyword"] = keyword
         context.user_data["mode"]           = "news_limit_select"
-        label = f"Keyword: *{keyword}*" if keyword else "*(semua berita)*"
-        await update.message.reply_text(
+        label = f"Keyword: *{escape_md(keyword)}*" if keyword else "*(semua berita)*"
+        await reply_safe_md(
+            update.message,
             f"📰 {label}\n\n📊 *Pilih jumlah data:*",
             parse_mode=ParseMode.MARKDOWN,
             reply_markup=_build_limit_kb("news_limit")
@@ -3327,9 +3339,9 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if mode == "news_limit_custom_input":
         try:
             limit = int(text)
-            if limit < 1: raise ValueError
+            if limit < 1 or limit > 10000: raise ValueError
         except:
-            await update.message.reply_text("❌ Masukkan angka yang valid (misal: 200)"); return
+            await update.message.reply_text("❌ Masukkan angka yang valid (1 - 10.000)"); return
         context.user_data.pop("mode", None)
         await _do_news_scrape(update.message, context, uid, limit)
         return
@@ -3342,8 +3354,9 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["scrape_keyword"] = " ".join(keywords)
         context.user_data["scrape_media"]   = "ALL"
         context.user_data["mode"]           = "news_limit_select"
-        await update.message.reply_text(
-            f"🔁 Keywords: *{', '.join(keywords)}*\n\n📊 *Pilih jumlah data:*",
+        await reply_safe_md(
+            update.message,
+            f"🔁 Keywords: *{escape_md(', '.join(keywords))}*\n\n📊 *Pilih jumlah data:*",
             parse_mode=ParseMode.MARKDOWN,
             reply_markup=_build_limit_kb("news_limit")
         )
@@ -3355,8 +3368,9 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["mode"]       = "tt_limit_select"
         tt_type = context.user_data.get("tt_type", "trending")
         labels  = {"trending": "🔥 Trending", "hashtag": "#️⃣ Hashtag", "profile": "👤 Profile"}
-        await update.message.reply_text(
-            f"🎵 {labels.get(tt_type,'TikTok')}: *{text}*\n\n📊 *Pilih jumlah data:*",
+        await reply_safe_md(
+            update.message,
+            f"🎵 {labels.get(tt_type,'TikTok')}: *{escape_md(text)}*\n\n📊 *Pilih jumlah data:*",
             parse_mode=ParseMode.MARKDOWN,
             reply_markup=_build_limit_kb("tt_limit")
         )
@@ -3366,9 +3380,9 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if mode == "tt_limit_custom_input":
         try:
             limit = int(text)
-            if limit < 1: raise ValueError
+            if limit < 1 or limit > 10000: raise ValueError
         except:
-            await update.message.reply_text("❌ Masukkan angka yang valid"); return
+            await update.message.reply_text("❌ Masukkan angka yang valid (1 - 10.000)"); return
         context.user_data.pop("mode", None)
         await _do_tiktok_scrape(update.message, context, uid, limit)
         return
@@ -3383,8 +3397,9 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["tt_keyword"]        = ", ".join(keywords)
         context.user_data["tt_type"]           = tt_type_default
         context.user_data["mode"]              = "tt_limit_select"
-        await update.message.reply_text(
-            f"🔀 Keywords: *{', '.join(keywords)}*\n\n📊 *Pilih jumlah data:*",
+        await reply_safe_md(
+            update.message,
+            f"🔀 Keywords: *{escape_md(', '.join(keywords))}*\n\n📊 *Pilih jumlah data:*",
             parse_mode=ParseMode.MARKDOWN,
             reply_markup=_build_limit_kb("tt_limit")
         )
@@ -3396,8 +3411,9 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["mode"]       = "ig_limit_select"
         ig_type = context.user_data.get("ig_type", "hashtag")
         labels  = {"profile": "👤 Profil", "hashtag": "#️⃣ Hashtag"}
-        await update.message.reply_text(
-            f"📸 {labels.get(ig_type,'IG')}: *{text}*\n\n📊 *Pilih jumlah data:*",
+        await reply_safe_md(
+            update.message,
+            f"📸 {labels.get(ig_type,'IG')}: *{escape_md(text)}*\n\n📊 *Pilih jumlah data:*",
             parse_mode=ParseMode.MARKDOWN,
             reply_markup=_build_limit_kb("ig_limit")
         )
@@ -3407,9 +3423,9 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if mode == "ig_limit_custom_input":
         try:
             limit = int(text)
-            if limit < 1: raise ValueError
+            if limit < 1 or limit > 10000: raise ValueError
         except:
-            await update.message.reply_text("❌ Masukkan angka yang valid"); return
+            await update.message.reply_text("❌ Masukkan angka yang valid (1 - 10.000)"); return
         context.user_data.pop("mode", None)
         await _do_ig_scrape(update.message, context, uid, limit)
         return
@@ -3423,8 +3439,9 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["ig_keyword"]       = ", ".join(targets)
         context.user_data["ig_type"]          = "profile"
         context.user_data["mode"]             = "ig_limit_select"
-        await update.message.reply_text(
-            f"🔀 Targets: *{', '.join(targets)}*\n\n📊 *Pilih jumlah data:*",
+        await reply_safe_md(
+            update.message,
+            f"🔀 Targets: *{escape_md(', '.join(targets))}*\n\n📊 *Pilih jumlah data:*",
             parse_mode=ParseMode.MARKDOWN,
             reply_markup=_build_limit_kb("ig_limit")
         )
@@ -3436,8 +3453,9 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["mode"]       = "tw_limit_select"
         years = context.user_data.get("tw_years", 0)
         yr_label = f" | {years}y" if years > 0 else ""
-        await update.message.reply_text(
-            f"🐦 Keyword: *{text}*{yr_label}\n\n📊 *Pilih jumlah data:*",
+        await reply_safe_md(
+            update.message,
+            f"🐦 Keyword: *{escape_md(text)}*{yr_label}\n\n📊 *Pilih jumlah data:*",
             parse_mode=ParseMode.MARKDOWN,
             reply_markup=_build_limit_kb("tw_limit")
         )
@@ -3447,9 +3465,9 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if mode == "tw_limit_custom_input":
         try:
             limit = int(text)
-            if limit < 1: raise ValueError
+            if limit < 1 or limit > 10000: raise ValueError
         except:
-            await update.message.reply_text("❌ Masukkan angka yang valid"); return
+            await update.message.reply_text("❌ Masukkan angka yang valid (1 - 10.000)"); return
         context.user_data.pop("mode", None)
         await _do_twitter_scrape(update.message, context, uid, limit)
         return
@@ -3462,8 +3480,9 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["tw_multi_keywords"] = keywords
         context.user_data["tw_keyword"]        = ", ".join(keywords)
         context.user_data["mode"]              = "tw_limit_select"
-        await update.message.reply_text(
-            f"🔁 Keywords: *{', '.join(keywords)}*\n\n📊 *Pilih jumlah data:*",
+        await reply_safe_md(
+            update.message,
+            f"🔁 Keywords: *{escape_md(', '.join(keywords))}*\n\n📊 *Pilih jumlah data:*",
             parse_mode=ParseMode.MARKDOWN,
             reply_markup=_build_limit_kb("tw_limit")
         )
@@ -3483,8 +3502,9 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if context.user_data.get("template_step") == "waiting_username":
         context.user_data.pop("template_step", None)
         username = text.strip()
-        await update.message.reply_text(
-            f"✅ *Template Instagram*\n\nTemplate untuk username *{username}* sedang diproses.\n_(Fitur ini sedang dalam pengembangan)_",
+        await reply_safe_md(
+            update.message,
+            f"✅ *Template Instagram*\n\nTemplate untuk username *{escape_md(username)}* sedang diproses.\n_(Fitur ini sedang dalam pengembangan)_",
             parse_mode=ParseMode.MARKDOWN
         )
         return
@@ -3514,15 +3534,17 @@ async def handle_document_upload(update: Update, context: ContextTypes.DEFAULT_T
             await update.message.reply_text(f"❌ Token tidak cukup. Punya: {tokens}, butuh: {EXEC_SUMMARY_TOKEN_COST}"); return
 
         doc      = update.message.document
-        fname    = doc.file_name or "data.csv"
+        if doc.file_size and doc.file_size > 25 * 1024 * 1024:
+            await update.message.reply_text("❌ Ukuran file maksimal 25 MB."); return
+        fname    = sanitize_filename(doc.file_name or "data.csv", default="data.csv")
         ext      = os.path.splitext(fname)[1].lower()
         if ext not in [".csv", ".xlsx", ".tsv"]:
             await update.message.reply_text("❌ Kirim file berformat CSV atau XLSX."); return
 
         msg_ref = await update.message.reply_text("⏳ *Mengunduh & memproses file...*", parse_mode=ParseMode.MARKDOWN)
+        tmp_path = os.path.join(OUTPUT_DIR, f"exec_upload_{uid}_{int(time.time())}{ext}")
         try:
             tg_file  = await doc.get_file()
-            tmp_path = os.path.join(OUTPUT_DIR, f"exec_upload_{uid}_{int(time.time())}{ext}")
             await tg_file.download_to_drive(tmp_path)
 
             if ext in [".csv", ".tsv"]:
@@ -3532,18 +3554,20 @@ async def handle_document_upload(update: Update, context: ContextTypes.DEFAULT_T
                 df = pd.read_excel(tmp_path)
 
             if df.empty:
-                await msg_ref.edit_text("❌ File kosong."); return
+                await edit_safe_md(msg_ref, "❌ File kosong.", parse_mode=None); return
 
-            keyword = context.user_data.get("exec_keyword", fname.replace(ext, ""))
+            raw_kw  = context.user_data.get("exec_keyword", os.path.splitext(fname)[0])
+            keyword = sanitize_filename(raw_kw, default="data", max_len=40)
             charts  = generate_charts(df, keyword, "upload", OUTPUT_DIR)
             pdf     = generate_news_pdf(df, keyword, charts, OUTPUT_DIR)
 
             ok, msg_tok = deduct_flat_tokens(uid, EXEC_SUMMARY_TOKEN_COST, bot_type_doc)
             if not ok:
-                await msg_ref.edit_text(f"❌ {msg_tok}"); return
+                await edit_safe_md(msg_ref, f"❌ {msg_tok}", parse_mode=None); return
 
             udata_now = get_or_create_user(uid)
-            await msg_ref.edit_text(
+            await edit_safe_md(
+                msg_ref,
                 f"✅ *Executive Summary Selesai!*\n"
                 f"📊 Data: {len(df)} baris\n"
                 f"📈 Chart: {len(charts)} grafik\n"
@@ -3560,7 +3584,13 @@ async def handle_document_upload(update: Update, context: ContextTypes.DEFAULT_T
             context.user_data.pop("exec_step", None)
         except Exception as e:
             logger.exception(f"Exec summary error: {e}")
-            await msg_ref.edit_text(f"❌ Error memproses file: {e}")
+            await edit_safe_md(msg_ref, f"❌ {friendly_error(e)}", parse_mode=None)
+        finally:
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except Exception:
+                pass
         return
 
     # ── Analyze CSV ──────────────────────────────────────────────
@@ -3571,10 +3601,12 @@ async def handle_document_upload(update: Update, context: ContextTypes.DEFAULT_T
         bot_type_doc = context.bot_data.get("bot_type", "tiktok")
         tokens = get_platform_tokens(udata, bot_type_doc)
         if tokens < 1:
-            await update.message.reply_text(f"❌ Token tidak cukup."); return
+            await update.message.reply_text("❌ Token tidak cukup."); return
 
         doc      = update.message.document
-        fname    = doc.file_name or "data.csv"
+        if doc.file_size and doc.file_size > 25 * 1024 * 1024:
+            await update.message.reply_text("❌ Ukuran file maksimal 25 MB."); return
+        fname    = sanitize_filename(doc.file_name or "data.csv", default="data.csv")
         ext      = os.path.splitext(fname)[1].lower()
         if ext not in [".csv", ".xlsx", ".tsv"]:
             await update.message.reply_text("❌ Kirim file berformat CSV atau XLSX."); return
@@ -3584,16 +3616,17 @@ async def handle_document_upload(update: Update, context: ContextTypes.DEFAULT_T
             # Simulasi proses analisis
             ok, msg_tok = deduct_flat_tokens(uid, 1, bot_type_doc)
             if not ok:
-                await msg_ref.edit_text(f"❌ {msg_tok}"); return
+                await edit_safe_md(msg_ref, f"❌ {msg_tok}", parse_mode=None); return
             
-            await msg_ref.edit_text(
-                f"✅ *Analisis Selesai!*\n\nData dari file *{fname}* telah dianalisis.\n_(Fitur hasil analisis negara secara detail sedang dalam pengembangan)_",
+            await edit_safe_md(
+                msg_ref,
+                f"✅ *Analisis Selesai!*\n\nData dari file *{escape_md(fname)}* telah dianalisis.\n_(Fitur hasil analisis negara secara detail sedang dalam pengembangan)_",
                 parse_mode=ParseMode.MARKDOWN
             )
             context.user_data.pop("analyze_step", None)
         except Exception as e:
             logger.exception(f"Analyze error: {e}")
-            await msg_ref.edit_text(f"❌ Error memproses analisis: {e}")
+            await edit_safe_md(msg_ref, f"❌ {friendly_error(e)}", parse_mode=None)
         return
 
     if update.effective_chat.type != "private":
@@ -3695,6 +3728,10 @@ def build_app(token: str, bot_label: str, bot_type: str) -> Application:
     app.add_handler(MessageHandler(filters.Document.ALL, handle_document_upload))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, message_handler))
 
+    async def _ketengan_error_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        await handle_telegram_error(update, context, label=f"ketengan:{bot_type}")
+
+    app.add_error_handler(_ketengan_error_handler)
     return app
 
 

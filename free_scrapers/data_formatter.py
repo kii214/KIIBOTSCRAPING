@@ -233,10 +233,33 @@ _COL_WIDTHS: dict[str, int] = {
 }
 
 
+_FORMULA_FUNC_RE = re.compile(r"^@[A-Za-z0-9_]+\s*\(")
+_NUM_SIGNED_RE = re.compile(r"^[+-]\d+(?:[.,]\d+)?$")
+
+
+def sanitize_csv_cell(val: Any) -> Any:
+    """Neutralize spreadsheet formula triggers in CSV cells while keeping numbers and @handles intact."""
+    if not isinstance(val, str) or not val:
+        return val
+    stripped = val.lstrip(" ")
+    if not stripped or stripped == "-":
+        return val
+    if _NUM_SIGNED_RE.match(stripped):
+        return val
+    first = stripped[0]
+    if first in ("=", "\t", "\r", "+", "-") or _FORMULA_FUNC_RE.match(stripped):
+        return "'" + val
+    return val
+
+
 def export_clean_csv(df: pd.DataFrame, csv_path: str) -> str:
     """Simpan DataFrame terstruktur ke CSV UTF-8-SIG (`;`-delimited untuk Excel)."""
     Path(csv_path).parent.mkdir(parents=True, exist_ok=True)
-    df.to_csv(csv_path, index=False, sep=";", encoding="utf-8-sig", quoting=csv.QUOTE_ALL, escapechar="\\")
+    safe_df = df.copy()
+    for col in safe_df.columns:
+        if safe_df[col].dtype == object:
+            safe_df[col] = safe_df[col].map(sanitize_csv_cell)
+    safe_df.to_csv(csv_path, index=False, sep=";", encoding="utf-8-sig", quoting=csv.QUOTE_ALL, escapechar="\\")
     return csv_path
 
 
@@ -371,6 +394,8 @@ def export_professional_xlsx(
             is_even = (r_idx % 2 == 0)
             for c_idx, col_name in enumerate(display_df.columns, 1):
                 cell = ws_data.cell(row=r_idx, column=c_idx)
+                if isinstance(cell.value, str) and cell.value.startswith("="):
+                    cell.data_type = "s"
                 cell.font = body_font
                 cell.border = cell_border
                 if is_even:
