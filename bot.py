@@ -632,27 +632,23 @@ def generate_ringkasan_eksklusif(judul, ringkasan_rss):
     return ring.strip()
 
 def format_and_save_csv(df, path, keyword="", keyword_list=None):
-    if df.empty: df.to_csv(path, index=False, encoding="utf-8-sig"); return path
-    out = pd.DataFrame()
-    out["No"]                  = range(1, len(df) + 1)
-    out["Judul Berita"]        = df["judul"].apply(lambda x: clean_cell(x, 250))
-    out["Sumber"]              = df["sumber"].apply(lambda x: extract_media(clean_cell(x, 80)))
-    out["Tanggal"]             = df["tanggal"].apply(lambda x: clean_cell(x, 30))
-    out["Ringkasan Eksklusif"] = df.apply(lambda r: generate_ringkasan_eksklusif(r.get("judul", "-"), r.get("ringkasan", "-")), axis=1)
-    out["Link"]                = df["link"].apply(lambda x: clean_cell(x, 300))
+    if df.empty:
+        df.to_csv(path, index=False, encoding="utf-8-sig")
+        return path
+    clean_df = pd.DataFrame()
+    clean_df["judul"]     = df["judul"].apply(lambda x: clean_cell(x, 250))
+    clean_df["sumber"]    = df["sumber"].apply(lambda x: extract_media(clean_cell(x, 80)))
+    clean_df["tanggal"]   = df["tanggal"].apply(lambda x: clean_cell(x, 30))
+    clean_df["ringkasan"] = df.apply(lambda r: generate_ringkasan_eksklusif(r.get("judul", "-"), r.get("ringkasan", "-")), axis=1)
+    clean_df["link"]      = df["link"].apply(lambda x: clean_cell(x, 300))
+    clean_df = clean_and_structure_df(clean_df, "news")
     xlsx_path = (path.replace(".csv", ".xlsx") if path.endswith(".csv") else path + ".xlsx")
     try:
-        from openpyxl.utils import get_column_letter
-        with pd.ExcelWriter(xlsx_path, engine="openpyxl") as writer:
-            out.to_excel(writer, index=False, sheet_name="Berita")
-            ws = writer.sheets["Berita"]
-            for col_idx, col_name in enumerate(out.columns, 1):
-                ws.column_dimensions[get_column_letter(col_idx)].width = {"No":5,"Judul Berita":60,"Sumber":20,"Tanggal":18,"Ringkasan Eksklusif":80,"Link":50}.get(col_name, 20)
-        return xlsx_path
+        return export_professional_xlsx(clean_df, xlsx_path, "news", keyword=keyword, source_engine="rss+trafilatura")
     except Exception as e:
         print(f"  XLSX gagal ({e}), fallback ke TSV")
         tsv_path = path.replace(".csv", ".tsv") if ".csv" in path else path + ".tsv"
-        out.to_csv(tsv_path, index=False, encoding="utf-8-sig", sep="\t")
+        clean_df.to_csv(tsv_path, index=False, encoding="utf-8-sig", sep="\t")
         return tsv_path
 
 print(f"✅ News RSS Scraper siap! {len(RSS_SOURCES)} feed RSS + Google News")
@@ -662,6 +658,14 @@ print(f"   Kategori: {list(CATEGORY_GROUPS.keys())}")
 # CELL 5: Instagram Scraper (Hybrid: Instaloader/Playwright + Apify)
 import random
 from free_scrapers.common import DATA_DIR, get_engine_status, get_scraper_mode, get_twitter_cookies_path, should_prefer_free
+from free_scrapers.data_formatter import (
+    build_scrape_brief,
+    clean_and_structure_df,
+    esc_md,
+    export_clean_csv,
+    export_professional_xlsx,
+    friendly_error,
+)
 from free_scrapers.discovery_free import enrich_news_dataframe
 from free_scrapers.osint_recon import run_osint_recon
 from free_scrapers.instagram_free import scrape_instagram_free
@@ -779,12 +783,15 @@ def scrape_instagram(target, limit, uid=""):
     result = _scrape_ig_single(target, limit)
     if not result["success"]: return {"success": False, "message": result["message"]}
     items = result["items"][:limit]
-    df    = _clean_df_ig(parse_instagram_data(items, topic=result["label"]))
+    df    = clean_and_structure_df(_clean_df_ig(parse_instagram_data(items, topic=result["label"])), "instagram")
+    if df.empty: return {"success": False, "message": "Data kosong setelah diproses."}
     ts    = now_wib().strftime("%Y%m%d_%H%M%S")
     safe  = re.sub(r"[^a-zA-Z0-9_]", "_", result["label"])[:40]
     path  = os.path.join(OUTPUT_DIR, f"ig_{safe}_{ts}_{uid}.csv")
-    df.to_csv(path, index=False, sep=";", encoding="utf-8-sig", quoting=csv.QUOTE_ALL, escapechar="\\")
-    return {"success": True, "csv_path": path, "count": len(df), "label": result["label"], "jenis": result["jenis"], "source": result.get("source", "hybrid")}
+    export_clean_csv(df, path)
+    src = result.get("source", "hybrid")
+    xlsx_path = export_professional_xlsx(df, path.replace(".csv", ".xlsx"), "instagram", keyword=result["label"], source_engine=src)
+    return {"success": True, "csv_path": path, "xlsx_path": xlsx_path, "count": len(df), "label": result["label"], "jenis": result["jenis"], "source": src, "df": df}
 
 def scrape_instagram_multi(targets, total_limit, uid=""):
     targets = targets[:3]; n = len(targets)
@@ -795,11 +802,12 @@ def scrape_instagram_multi(targets, total_limit, uid=""):
         if not result["success"]: return {"success": False, "message": f"Target '{tgt}': {result['message']}"}
         all_dfs.append(_clean_df_ig(parse_instagram_data(result["items"][:lim], topic=result["label"])))
         labels.append(result["label"])
-    df_merged = pd.concat(all_dfs, ignore_index=True)
+    df_merged = clean_and_structure_df(pd.concat(all_dfs, ignore_index=True), "instagram")
     ts = now_wib().strftime("%Y%m%d_%H%M%S")
     path = os.path.join(OUTPUT_DIR, f"ig_multi_{ts}_{uid}.csv")
-    df_merged.to_csv(path, index=False, sep=";", encoding="utf-8-sig", quoting=csv.QUOTE_ALL, escapechar="\\")
-    return {"success": True, "csv_path": path, "count": len(df_merged), "labels": labels}
+    export_clean_csv(df_merged, path)
+    xlsx_path = export_professional_xlsx(df_merged, path.replace(".csv", ".xlsx"), "instagram", keyword=", ".join(labels), source_engine="hybrid")
+    return {"success": True, "csv_path": path, "xlsx_path": xlsx_path, "count": len(df_merged), "labels": labels, "source": "hybrid", "df": df_merged}
 
 print("✅ Instagram Scraper siap! (hashtag pakai directUrls explore/tags, token: APIFY_TOKEN_INSTAGRAM)")
 
@@ -985,24 +993,26 @@ def scrape_twitter(keyword, limit, years_back=0, uid=""):
     since_str, until_str, date_label = build_date_range(years_back)
     result = _scrape_twitter_single_kw(keyword, limit, since_str, until_str)
     if not result["success"]: return {"success": False, "message": result["message"]}
-    items   = result["items"][:limit]  # ambil seadanya, walau < limit
-    df      = _clean_df_twitter(parse_twitter_data(items, keyword=keyword))
+    items   = result["items"][:limit]
+    df      = clean_and_structure_df(_clean_df_twitter(parse_twitter_data(items, keyword=keyword)), "twitter")
     if df.empty: return {"success": False, "message": "Data berhasil diambil tapi gagal diparsing."}
-    # ✅ Lanjut buat CSV walau data < limit (misal API free hanya kirim 20 dari 25)
     ts      = now_wib().strftime("%Y%m%d_%H%M%S")
     safe_kw = re.sub(r"[^a-zA-Z0-9_]", "_", keyword)
     year_tag = f"_{years_back}y" if years_back > 0 else ""
     path    = os.path.join(OUTPUT_DIR, f"result_{safe_kw}{year_tag}_{ts}_{uid}.csv")
-    df.to_csv(path, index=False, sep=";", encoding="utf-8-sig", quoting=csv.QUOTE_ALL, escapechar="\\")
+    export_clean_csv(df, path)
+    src = result.get("source", "hybrid")
+    xlsx_path = export_professional_xlsx(df, path.replace(".csv", ".xlsx"), "twitter", keyword=keyword, source_engine=src)
     strat   = result.get("strategy", 1)
     strat_label = ["", "lang:id", "kata indo", "tanpa filter"][strat] if strat <= 3 else ""
     return {
-        "success": True, "csv_path": path, "count": len(df),
+        "success": True, "csv_path": path, "xlsx_path": xlsx_path, "count": len(df),
         "keyword": keyword, "date_label": date_label, "since_str": since_str,
         "strategy_used": strat_label,
-        "source": result.get("source", "hybrid"),
+        "source": src,
         "requested": limit,
         "note": f"Dapat {len(df)} dari {limit} yang diminta" if len(df) < limit else "",
+        "df": df,
     }
 
 def scrape_twitter_multi(keywords, total_limit, years_back=0, uid=""):
@@ -1017,18 +1027,15 @@ def scrape_twitter_multi(keywords, total_limit, years_back=0, uid=""):
         df_kw = parse_twitter_data(result["items"][:lim], keyword=kw)
         if df_kw.empty:
             return {"success": False, "message": f"Keyword '{kw}': data kosong setelah parsing."}
-        if len(df_kw) < lim:
-            print(f"   ℹ️  '{kw}': dapat {len(df_kw)} dari {lim} — CSV tetap dibuat seadanya.")
         all_dfs.append(df_kw)
-    final_df  = _clean_df_twitter(pd.concat(all_dfs, ignore_index=True))
-    # ✅ Deduplikasi lintas keyword
-    final_df  = final_df.drop_duplicates(subset=["content"], keep="first")
+    final_df  = clean_and_structure_df(_clean_df_twitter(pd.concat(all_dfs, ignore_index=True)), "twitter")
     ts        = now_wib().strftime("%Y%m%d_%H%M%S")
     safe_kws  = "_".join(re.sub(r"[^a-zA-Z0-9]", "", kw)[:8] for kw in keywords)
     year_tag  = f"_{years_back}y" if years_back > 0 else ""
     path      = os.path.join(OUTPUT_DIR, f"result_{safe_kws}{year_tag}_{ts}_{uid}.csv")
-    final_df.to_csv(path, index=False, sep=";", encoding="utf-8-sig", quoting=csv.QUOTE_ALL, escapechar="\\")
-    return {"success": True, "csv_path": path, "count": len(final_df), "keywords": keywords, "date_label": date_label, "since_str": since_str}
+    export_clean_csv(final_df, path)
+    xlsx_path = export_professional_xlsx(final_df, path.replace(".csv", ".xlsx"), "twitter", keyword=", ".join(keywords), source_engine="hybrid")
+    return {"success": True, "csv_path": path, "xlsx_path": xlsx_path, "count": len(final_df), "keywords": keywords, "date_label": date_label, "since_str": since_str, "source": "hybrid", "df": final_df}
 
 print("✅ Twitter/X Scraper v11 siap!")
 print("   ✅ FIX KRITIKAL: query+max_posts+search_type+country (field yg benar untuk actor ini)")
@@ -1151,16 +1158,18 @@ def scrape_tiktok(scrape_type, keyword, limit, uid=""):
     res = _hybrid_tiktok_fetch(scrape_type, keyword, int(limit))
     if not res.get("success") or not res.get("items"):
         return {"success": False, "message": res.get("message", "Gagal mengambil data TikTok.")}
-    df = _process_tiktok_data(res["items"][:int(limit)], scrape_type, keyword)
+    df = clean_and_structure_df(_process_tiktok_data(res["items"][:int(limit)], scrape_type, keyword), "tiktok")
     if df is None or df.empty:
         return {"success": False, "message": "Data kosong setelah diproses."}
     ts       = now_wib().strftime("%Y%m%d_%H%M%S")
     safe_kw  = keyword.replace(" ","_").replace("/","_").replace("#","").replace("@","")[:30]
     filename = f"tiktok_{scrape_type}_{safe_kw}_{ts}_{uid}.csv"
     path     = os.path.join(OUTPUT_DIR, filename)
-    df.to_csv(path, index=False, sep=";", encoding="utf-8-sig", quoting=csv.QUOTE_ALL, escapechar="\\")
-    print(f"   ✅ TikTok berhasil: {len(df)} item")
-    return {"success": True, "count": len(df), "csv_path": path, "filename": filename, "scrape_type": scrape_type, "keyword": keyword, "source": res.get("source", "hybrid")}
+    export_clean_csv(df, path)
+    src = res.get("source", "hybrid")
+    xlsx_path = export_professional_xlsx(df, path.replace(".csv", ".xlsx"), "tiktok", keyword=keyword, source_engine=src)
+    print(f"   ✅ TikTok berhasil [{src}]: {len(df)} item")
+    return {"success": True, "count": len(df), "csv_path": path, "xlsx_path": xlsx_path, "filename": filename, "scrape_type": scrape_type, "keyword": keyword, "source": src, "df": df}
 
 def scrape_tiktok_multi(keywords, scrape_type, limit, uid=""):
     try:
@@ -1173,12 +1182,13 @@ def scrape_tiktok_multi(keywords, scrape_type, limit, uid=""):
                 for item in res["items"][:per_kw]: item["_keyword"] = clean_kw
                 all_items.extend(res["items"][:per_kw])
         if not all_items: return {"success": False, "message": "Tidak ada data dari semua keyword."}
-        df = _process_tiktok_data(all_items, scrape_type, ",".join(keywords))
+        df = clean_and_structure_df(_process_tiktok_data(all_items, scrape_type, ",".join(keywords)), "tiktok")
         if df is None or df.empty: return {"success": False, "message": "Data kosong setelah diproses."}
         ts = now_wib().strftime("%Y%m%d_%H%M%S")
         path = os.path.join(OUTPUT_DIR, f"tiktok_multi_{scrape_type}_{ts}_{uid}.csv")
-        df.to_csv(path, index=False, sep=";", encoding="utf-8-sig", quoting=csv.QUOTE_ALL, escapechar="\\")
-        return {"success": True, "count": len(df), "csv_path": path, "scrape_type": scrape_type, "keyword": ",".join(keywords)}
+        export_clean_csv(df, path)
+        xlsx_path = export_professional_xlsx(df, path.replace(".csv", ".xlsx"), "tiktok", keyword=", ".join(keywords), source_engine="hybrid")
+        return {"success": True, "count": len(df), "csv_path": path, "xlsx_path": xlsx_path, "scrape_type": scrape_type, "keyword": ",".join(keywords), "source": "hybrid", "df": df}
     except Exception as e:
         return {"success": False, "message": str(e)}
 
@@ -1194,12 +1204,22 @@ def safe_text(s):
     except: return str(s).encode("ascii", "replace").decode("ascii")
 
 def normalize_df(df):
-    df = df.copy(); cols = list(df.columns)
-    if "caption" in cols and "like_count" in cols:
-        df["judul"]         = df["caption"].astype(str).str[:120]
-        df["sumber"]        = df["username"].astype(str) if "username" in cols else "Instagram"
-        df["ringkasan"]     = df["caption"].astype(str).str[:300]
-        df["link"]          = df["post_url"].astype(str) if "post_url" in cols else "-"
+    df = df.copy()
+    xlsx_to_internal = {
+        "Caption / Konten": "content", "Tweet": "content", "Caption": "caption",
+        "Username": "username", "Tanggal": "date", "Likes": "like_count",
+        "Komentar": "comment_count", "Total Engagement": "engagement",
+        "URL Video": "video_url", "URL Post": "post_url", "URL Tweet": "url",
+        "Retweet": "retweets", "Balasan": "replies", "Quote": "quotes", "Views": "views",
+        "Keyword": "keyword_source",
+    }
+    df = df.rename(columns={k: v for k, v in xlsx_to_internal.items() if k in df.columns and v not in df.columns})
+    cols = list(df.columns)
+    if ("caption" in cols or "content" in cols) and ("like_count" in cols or "engagement" in cols):
+        df["judul"]         = df["caption"].astype(str).str[:120] if "caption" in cols else df["content"].astype(str).str[:120]
+        df["sumber"]        = df["username"].astype(str) if "username" in cols else ("Instagram" if "caption" in cols else "TikTok")
+        df["ringkasan"]     = df["caption"].astype(str).str[:300] if "caption" in cols else df["content"].astype(str).str[:300]
+        df["link"]          = df["post_url"].astype(str) if "post_url" in cols else (df["video_url"].astype(str) if "video_url" in cols else (df["url"].astype(str) if "url" in cols else "-"))
         df["tanggal"]       = df["date"].astype(str) if "date" in cols else "-"
         df["_like_count"]   = pd.to_numeric(df["like_count"]    if "like_count"    in df.columns else pd.Series(0, index=df.index), errors="coerce").fillna(0)
         df["_comment_count"]= pd.to_numeric(df["comment_count"] if "comment_count" in df.columns else pd.Series(0, index=df.index), errors="coerce").fillna(0)
@@ -2977,9 +2997,55 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ✅ SCRAPE EXECUTORS
 # ═══════════════════════════════════════════════════════════════════
 
+async def _send_ketengan_result(msg_ref, context, uid, platform: str, keyword: str, limit: int, result: dict, actual_cost: int, extra_lines: list = None):
+    """Kirim Intelligence Brief, file Excel + CSV terstruktur, dan tawaran Executive Summary."""
+    udata_now = get_or_create_user(uid)
+    tok_left = get_platform_tokens(udata_now, platform)
+    src_engine = result.get("source", "")
+    df = result.get("df")
+    lines_extra = list(extra_lines or [])
+    lines_extra.append(f"🎯 *Token:* -{actual_cost} | Sisa: *{tok_left:,}*")
+
+    if df is not None and not df.empty:
+        caption = build_scrape_brief(df, platform=platform, keyword=keyword, source_engine=src_engine, requested=limit, extra_lines=lines_extra)
+    else:
+        caption = (
+            f"✅ *{platform.upper()} Selesai*\n"
+            f"🎯 Target: {esc_md(keyword)}\n"
+            f"📊 Data: *{result.get('count', 0)}* dari {limit}\n"
+            + "\n".join(lines_extra)
+        )
+    try:
+        await msg_ref.edit_text(caption, parse_mode=ParseMode.MARKDOWN)
+    except Exception:
+        await msg_ref.edit_text(caption.replace("*", "").replace("`", ""))
+
+    got = result.get("count", 0)
+    src_tag = f" | Engine: {src_engine}" if src_engine else ""
+    xlsx_path = result.get("xlsx_path", "")
+    csv_path = result.get("csv_path", "")
+    if xlsx_path and os.path.exists(xlsx_path):
+        with open(xlsx_path, "rb") as f:
+            await msg_ref.reply_document(document=f, filename=os.path.basename(xlsx_path), caption=f"📊 Excel Report — {got:,} data{src_tag}")
+    if csv_path and os.path.exists(csv_path) and csv_path != xlsx_path:
+        with open(csv_path, "rb") as f:
+            await msg_ref.reply_document(document=f, filename=os.path.basename(csv_path), caption=f"📄 CSV Terstruktur — {got:,} data{src_tag}")
+
+    context.user_data["last_csv_path"] = xlsx_path if (xlsx_path and os.path.exists(xlsx_path)) else csv_path
+    context.user_data["last_keyword"]  = keyword
+    context.user_data["last_platform"] = platform
+    await msg_ref.reply_text(
+        f"📊 Mau dibuatkan *Executive Summary* dari data ini?\n_(Biaya: {EXEC_SUMMARY_TOKEN_COST} token)_",
+        parse_mode=ParseMode.MARKDOWN,
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("📊 Ya, Buat Summary", callback_data="post_scrape_summary"),
+             InlineKeyboardButton("⏭ Lewati", callback_data="post_scrape_skip")]
+        ])
+    )
+
+
 async def _do_news_scrape(query_or_msg, context, uid, limit):
     """Eksekusi scraping berita, kirim hasil ke user."""
-    udata    = get_or_create_user(uid)
     bot_type = _get_bot_type(context)
     keyword  = context.user_data.pop("scrape_keyword", "")
     media   = context.user_data.pop("scrape_media", "ALL")
@@ -2995,7 +3061,7 @@ async def _do_news_scrape(query_or_msg, context, uid, limit):
         return
 
     # Mulai scraping
-    status_txt = f"⏳ *Scraping berita...*\n📂 Media: {media or cat or 'Semua'}\n🔑 Keyword: {keyword or '(semua)'}\n📊 Target: {limit} data"
+    status_txt = f"⏳ *Scraping berita...*\n📂 Media: {esc_md(media or cat or 'Semua')}\n🔑 Keyword: {esc_md(keyword or '(semua)')}\n📊 Target: {limit} data"
     if is_edit:
         await query_or_msg.edit_message_text(status_txt, parse_mode=ParseMode.MARKDOWN)
         msg_ref = query_or_msg.message
@@ -3017,8 +3083,8 @@ async def _do_news_scrape(query_or_msg, context, uid, limit):
         df = crawl_all(sources, keywords=kw_list, max_items=200, target_count=limit)
 
         if df is None or df.empty:
-            refund_tokens(uid, needed)
-            await msg_ref.edit_text("❌ Tidak ada data ditemukan. Token dikembalikan.", parse_mode=ParseMode.MARKDOWN)
+            refund_tokens(uid, needed, "news")
+            await msg_ref.edit_text("❌ Tidak ada berita ditemukan untuk kata kunci tersebut. Token dikembalikan.", parse_mode=ParseMode.MARKDOWN)
             return
 
         df = df.head(limit)
@@ -3029,43 +3095,25 @@ async def _do_news_scrape(query_or_msg, context, uid, limit):
         ts   = now_wib().strftime("%Y%m%d_%H%M%S")
         safe = re.sub(r"[^a-zA-Z0-9_]", "_", keyword or cat or media or "all")[:30]
         path_csv  = os.path.join(OUTPUT_DIR, f"berita_{safe}_{ts}_{uid}.csv")
-        xlsx_path = format_and_save_csv(df, path_csv, keyword=keyword or "")
+        xlsx_path = format_and_save_csv(df, path_csv, keyword=keyword or cat or media or "")
+        clean_df  = clean_and_structure_df(df, "news")
 
         record_scrape_history(uid, keyword or cat or media or "all", len(df))
         record_scrape_log(uid, "", "", "news", keyword or cat or media or "all", limit, len(df), needed, True)
 
-        udata_now = get_or_create_user(uid)
-        caption = (
-            f"✅ *Scraping Selesai!*\n"
-            f"📂 Media: {media or cat or 'Semua'}\n"
-            f"🔑 Keyword: {keyword or '(semua)'}\n"
-            f"📊 Data: *{len(df)}* artikel\n"
-            f"🎯 Token sisa: *{get_platform_tokens(udata_now, 'news')}*"
-        )
-        await msg_ref.edit_text(caption, parse_mode=ParseMode.MARKDOWN)
         file_path = xlsx_path if xlsx_path and os.path.exists(xlsx_path) else path_csv
-        if os.path.exists(file_path):
-            with open(file_path, "rb") as f:
-                await msg_ref.reply_document(document=f, filename=os.path.basename(file_path), caption="📎 Hasil scraping berita")
-        # ── Tawaran summary otomatis ────────────────────────────
-        context.user_data["last_csv_path"] = file_path
-        context.user_data["last_keyword"]  = keyword or cat or media or "berita"
-        context.user_data["last_platform"] = "news"
-        await msg_ref.reply_text(
-            f"📊 Mau dibuatkan *Executive Summary* dari data ini?\n_(Biaya: {EXEC_SUMMARY_TOKEN_COST} token)_",
-            parse_mode=ParseMode.MARKDOWN,
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("📊 Ya, Buat Summary", callback_data="post_scrape_summary"),
-                 InlineKeyboardButton("⏭ Lewati", callback_data="post_scrape_skip")]
-            ])
+        await _send_ketengan_result(
+            msg_ref, context, uid, "news", keyword or cat or media or "Semua", limit,
+            {"count": len(df), "xlsx_path": file_path, "csv_path": "", "source": "rss+trafilatura", "df": clean_df},
+            needed,
+            extra_lines=[f"📂 *Media:* {esc_md(media or cat or 'Semua')}"]
         )
     except Exception as e:
-        refund_tokens(uid, needed)
+        refund_tokens(uid, needed, "news")
         logger.exception(f"News scrape error: {e}")
-        await msg_ref.edit_text(f"❌ Error: {e}\nToken dikembalikan.")
+        await msg_ref.edit_text(f"❌ {friendly_error(e, 'news')}\nToken dikembalikan.")
 
 async def _do_tiktok_scrape(query_or_msg, context, uid, limit):
-    udata     = get_or_create_user(uid)
     bot_type  = _get_bot_type(context)
     keyword   = context.user_data.pop("tt_keyword", "")
     tt_type   = context.user_data.pop("tt_type", "trending")
@@ -3079,7 +3127,7 @@ async def _do_tiktok_scrape(query_or_msg, context, uid, limit):
         else: await query_or_msg.reply_text(txt)
         return
 
-    status_txt = f"⏳ *Scraping TikTok...*\n🔑 Keyword: {keyword}\n📊 Target: {limit} data"
+    status_txt = f"⏳ *Scraping TikTok...*\n🔑 Keyword: {esc_md(keyword)}\n📊 Target: {limit} data"
     if is_edit:
         await query_or_msg.edit_message_text(status_txt, parse_mode=ParseMode.MARKDOWN)
         msg_ref = query_or_msg.message
@@ -3093,47 +3141,23 @@ async def _do_tiktok_scrape(query_or_msg, context, uid, limit):
             result = scrape_tiktok(tt_type, keyword, limit, uid=uid)
 
         if not result["success"]:
-            refund_tokens(uid, needed)
-            await msg_ref.edit_text(f"❌ Gagal: {result['message']}\nToken dikembalikan.")
+            refund_tokens(uid, needed, "tiktok")
+            await msg_ref.edit_text(f"❌ {friendly_error(result.get('message'), 'tiktok')}\n\nToken dikembalikan.")
             return
 
         _tt_got = result.get("count", 0)
-        # Potong token sesuai data yang benar-benar didapat
         actual_cost = calculate_tokens_needed(_tt_got)
         if actual_cost < needed:
-            refund_tokens(uid, needed - actual_cost)
+            refund_tokens(uid, needed - actual_cost, "tiktok")
         record_scrape_history(uid, keyword, limit, extra="tiktok")
         record_scrape_log(uid, "", "", "tiktok", keyword, limit, _tt_got, actual_cost, True)
-        udata_now = get_or_create_user(uid)
-        caption = (
-            f"✅ *TikTok Selesai!*\n"
-            f"🔑 Keyword: {keyword}\n"
-            f"📊 Data: *{_tt_got}* dari {limit} yang diminta\n"
-            f"🎯 Token dipotong: *{actual_cost}* | Sisa: *{get_platform_tokens(udata_now, 'tiktok')}*"
-        )
-        await msg_ref.edit_text(caption, parse_mode=ParseMode.MARKDOWN)
-        if os.path.exists(result["csv_path"]):
-            with open(result["csv_path"], "rb") as f:
-                await msg_ref.reply_document(document=f, filename=os.path.basename(result["csv_path"]), caption="📎 Hasil scraping TikTok")
-        # ── Tawaran summary otomatis ────────────────────────────
-        context.user_data["last_csv_path"] = result["csv_path"]
-        context.user_data["last_keyword"]  = keyword
-        context.user_data["last_platform"] = "tiktok"
-        await msg_ref.reply_text(
-            f"📊 Mau dibuatkan *Executive Summary* dari data ini?\n_(Biaya: {EXEC_SUMMARY_TOKEN_COST} token)_",
-            parse_mode=ParseMode.MARKDOWN,
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("📊 Ya, Buat Summary", callback_data="post_scrape_summary"),
-                 InlineKeyboardButton("⏭ Lewati", callback_data="post_scrape_skip")]
-            ])
-        )
+        await _send_ketengan_result(msg_ref, context, uid, "tiktok", keyword, limit, result, actual_cost)
     except Exception as e:
-        refund_tokens(uid, needed)
+        refund_tokens(uid, needed, "tiktok")
         logger.exception(f"TikTok scrape error: {e}")
-        await msg_ref.edit_text(f"❌ Error: {e}\nToken dikembalikan.")
+        await msg_ref.edit_text(f"❌ {friendly_error(e, 'tiktok')}\nToken dikembalikan.")
 
 async def _do_ig_scrape(query_or_msg, context, uid, limit):
-    udata     = get_or_create_user(uid)
     bot_type  = _get_bot_type(context)
     keyword   = context.user_data.pop("ig_keyword", "")
     ig_type   = context.user_data.pop("ig_type", "hashtag")
@@ -3147,7 +3171,7 @@ async def _do_ig_scrape(query_or_msg, context, uid, limit):
         else: await query_or_msg.reply_text(txt)
         return
 
-    status_txt = f"⏳ *Scraping Instagram...*\n🔑 Target: {keyword}\n📊 Target: {limit} data"
+    status_txt = f"⏳ *Scraping Instagram...*\n🔑 Target: {esc_md(keyword)}\n📊 Target: {limit} data"
     if is_edit:
         await query_or_msg.edit_message_text(status_txt, parse_mode=ParseMode.MARKDOWN)
         msg_ref = query_or_msg.message
@@ -3161,47 +3185,23 @@ async def _do_ig_scrape(query_or_msg, context, uid, limit):
             result = scrape_instagram(keyword, limit, uid=uid)
 
         if not result["success"]:
-            refund_tokens(uid, needed)
-            await msg_ref.edit_text(f"❌ Gagal: {result['message']}\nToken dikembalikan.")
+            refund_tokens(uid, needed, "instagram")
+            await msg_ref.edit_text(f"❌ {friendly_error(result.get('message'), 'instagram')}\n\nToken dikembalikan.")
             return
 
         _ig_got = result.get("count", 0)
-        # Potong token sesuai data yang benar-benar didapat
         actual_cost = calculate_tokens_needed(_ig_got)
         if actual_cost < needed:
-            refund_tokens(uid, needed - actual_cost)
+            refund_tokens(uid, needed - actual_cost, "instagram")
         record_scrape_history(uid, keyword, limit, extra="instagram")
         record_scrape_log(uid, "", "", "instagram", keyword, limit, _ig_got, actual_cost, True)
-        udata_now = get_or_create_user(uid)
-        caption = (
-            f"✅ *Instagram Selesai!*\n"
-            f"🔑 Target: {keyword}\n"
-            f"📊 Data: *{_ig_got}* dari {limit} yang diminta\n"
-            f"🎯 Token dipotong: *{actual_cost}* | Sisa: *{get_platform_tokens(udata_now, 'instagram')}*"
-        )
-        await msg_ref.edit_text(caption, parse_mode=ParseMode.MARKDOWN)
-        if os.path.exists(result["csv_path"]):
-            with open(result["csv_path"], "rb") as f:
-                await msg_ref.reply_document(document=f, filename=os.path.basename(result["csv_path"]), caption="📎 Hasil scraping Instagram")
-        # ── Tawaran summary otomatis ────────────────────────────
-        context.user_data["last_csv_path"] = result["csv_path"]
-        context.user_data["last_keyword"]  = keyword
-        context.user_data["last_platform"] = "instagram"
-        await msg_ref.reply_text(
-            f"📊 Mau dibuatkan *Executive Summary* dari data ini?\n_(Biaya: {EXEC_SUMMARY_TOKEN_COST} token)_",
-            parse_mode=ParseMode.MARKDOWN,
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("📊 Ya, Buat Summary", callback_data="post_scrape_summary"),
-                 InlineKeyboardButton("⏭ Lewati", callback_data="post_scrape_skip")]
-            ])
-        )
+        await _send_ketengan_result(msg_ref, context, uid, "instagram", keyword, limit, result, actual_cost)
     except Exception as e:
-        refund_tokens(uid, needed)
+        refund_tokens(uid, needed, "instagram")
         logger.exception(f"IG scrape error: {e}")
-        await msg_ref.edit_text(f"❌ Error: {e}\nToken dikembalikan.")
+        await msg_ref.edit_text(f"❌ {friendly_error(e, 'instagram')}\nToken dikembalikan.")
 
 async def _do_twitter_scrape(query_or_msg, context, uid, limit):
-    udata    = get_or_create_user(uid)
     bot_type = _get_bot_type(context)
     keyword  = context.user_data.pop("tw_keyword", "")
     years    = context.user_data.pop("tw_years", 0)
@@ -3215,7 +3215,7 @@ async def _do_twitter_scrape(query_or_msg, context, uid, limit):
         else: await query_or_msg.reply_text(txt)
         return
 
-    status_txt = f"⏳ *Scraping Twitter/X...*\n🔑 Keyword: {keyword}\n📊 Target: {limit} data"
+    status_txt = f"⏳ *Scraping Twitter/X...*\n🔑 Keyword: {esc_md(keyword)}\n📊 Target: {limit} data"
     if is_edit:
         await query_or_msg.edit_message_text(status_txt, parse_mode=ParseMode.MARKDOWN)
         msg_ref = query_or_msg.message
@@ -3229,45 +3229,24 @@ async def _do_twitter_scrape(query_or_msg, context, uid, limit):
             result = scrape_twitter(keyword, limit, years_back=years, uid=uid)
 
         if not result["success"]:
-            refund_tokens(uid, needed)
-            await msg_ref.edit_text(f"❌ Gagal: {result['message']}\nToken dikembalikan.")
+            refund_tokens(uid, needed, "twitter")
+            await msg_ref.edit_text(f"❌ {friendly_error(result.get('message'), 'twitter')}\n\nToken dikembalikan.")
             return
 
         _got   = result.get("count", 0)
-        # Potong token sesuai data yang benar-benar didapat
         actual_cost = calculate_tokens_needed(_got)
         if actual_cost < needed:
-            refund_tokens(uid, needed - actual_cost)
+            refund_tokens(uid, needed - actual_cost, "twitter")
         record_scrape_history(uid, keyword, limit, extra=years)
         record_scrape_log(uid, "", "", "twitter", keyword, limit, _got, actual_cost, True)
-        udata_now = get_or_create_user(uid)
-        caption = (
-            f"✅ *Twitter Selesai!*\n"
-            f"🔑 Keyword: {keyword}\n"
-            f"📅 Periode: {result.get('date_label','Semua waktu')}\n"
-            f"📊 Data: *{_got}* dari {limit} yang diminta\n"
-            f"🎯 Token dipotong: *{actual_cost}* | Sisa: *{get_platform_tokens(udata_now, 'twitter')}*"
-        )
-        await msg_ref.edit_text(caption, parse_mode=ParseMode.MARKDOWN)
-        if os.path.exists(result["csv_path"]):
-            with open(result["csv_path"], "rb") as f:
-                await msg_ref.reply_document(document=f, filename=os.path.basename(result["csv_path"]), caption="📎 Hasil scraping Twitter/X")
-        # ── Tawaran summary otomatis ────────────────────────────
-        context.user_data["last_csv_path"] = result["csv_path"]
-        context.user_data["last_keyword"]  = keyword
-        context.user_data["last_platform"] = "twitter"
-        await msg_ref.reply_text(
-            f"📊 Mau dibuatkan *Executive Summary* dari data ini?\n_(Biaya: {EXEC_SUMMARY_TOKEN_COST} token)_",
-            parse_mode=ParseMode.MARKDOWN,
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("📊 Ya, Buat Summary", callback_data="post_scrape_summary"),
-                 InlineKeyboardButton("⏭ Lewati", callback_data="post_scrape_skip")]
-            ])
+        await _send_ketengan_result(
+            msg_ref, context, uid, "twitter", keyword, limit, result, actual_cost,
+            extra_lines=[f"📅 *Periode:* {esc_md(result.get('date_label', 'Semua waktu'))}"]
         )
     except Exception as e:
-        refund_tokens(uid, needed)
+        refund_tokens(uid, needed, "twitter")
         logger.exception(f"Twitter scrape error: {e}")
-        await msg_ref.edit_text(f"❌ Error: {e}\nToken dikembalikan.")
+        await msg_ref.edit_text(f"❌ {friendly_error(e, 'twitter')}\nToken dikembalikan.")
 
 
 # ═══════════════════════════════════════════════════════════════════

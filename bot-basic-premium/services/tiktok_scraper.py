@@ -20,6 +20,7 @@ for _p in (str(_root_dir), str(_bp_dir)):
 
 import config  # noqa: E402
 from free_scrapers.common import get_scraper_mode, should_prefer_free  # noqa: E402
+from free_scrapers.data_formatter import clean_and_structure_df, export_clean_csv  # noqa: E402
 from free_scrapers.tiktok_free import scrape_tiktok_free  # noqa: E402
 
 logger = logging.getLogger("unified")
@@ -194,6 +195,7 @@ def scrape_tiktok(scrape_type, keyword, limit, uid=""):
         return {"success": False, "message": res.get("message", "Gagal mengambil data TikTok.")}
 
     df = _process_tiktok_data(res["items"][: int(limit)], scrape_type, keyword)
+    df = clean_and_structure_df(df, "tiktok")
     if df is None or df.empty:
         return {"success": False, "message": "Data kosong setelah diproses."}
 
@@ -201,7 +203,7 @@ def scrape_tiktok(scrape_type, keyword, limit, uid=""):
     safe_kw = keyword.replace(" ", "_").replace("/", "_").replace("#", "").replace("@", "")[:30]
     filename = f"tiktok_{scrape_type}_{safe_kw}_{ts}_{uid}.csv"
     path = os.path.join(config.OUTPUT_DIR, filename)
-    df.to_csv(path, index=False, sep=";", encoding="utf-8-sig", quoting=csv.QUOTE_ALL, escapechar="\\")
+    export_clean_csv(df, path)
     print(f"   ✅ TikTok berhasil [{res.get('source')}]: {len(df)} item")
     return {
         "success": True,
@@ -234,12 +236,13 @@ def scrape_tiktok_multi(keywords, scrape_type, limit, uid=""):
         if not all_items:
             return {"success": False, "message": "Tidak ada data dari semua keyword."}
         df = _process_tiktok_data(all_items, scrape_type, ",".join(keywords))
+        df = clean_and_structure_df(df, "tiktok")
         if df is None or df.empty:
             return {"success": False, "message": "Data kosong setelah diproses."}
 
         ts = now_wib().strftime("%Y%m%d_%H%M%S")
         path = os.path.join(config.OUTPUT_DIR, f"tiktok_multi_{scrape_type}_{ts}_{uid}.csv")
-        df.to_csv(path, index=False, sep=";", encoding="utf-8-sig", quoting=csv.QUOTE_ALL, escapechar="\\")
+        export_clean_csv(df, path)
         return {
             "success": True,
             "count": len(df),

@@ -51,12 +51,32 @@ def safe_text(s):
 
 def normalize_df(df):
     df = df.copy()
+    # Map display headers dari file XLSX KIIBOT jika ada
+    xlsx_to_internal = {
+        "Caption / Konten": "content",
+        "Tweet": "content",
+        "Caption": "caption",
+        "Username": "username",
+        "Tanggal": "date",
+        "Likes": "like_count",
+        "Komentar": "comment_count",
+        "Total Engagement": "engagement",
+        "URL Video": "video_url",
+        "URL Post": "post_url",
+        "URL Tweet": "url",
+        "Retweet": "retweets",
+        "Balasan": "replies",
+        "Quote": "quotes",
+        "Views": "views",
+        "Keyword": "keyword_source",
+    }
+    df = df.rename(columns={k: v for k, v in xlsx_to_internal.items() if k in df.columns and v not in df.columns})
     cols = list(df.columns)
-    if ("caption" in cols or "content" in cols) and "like_count" in cols:
+    if ("caption" in cols or "content" in cols) and ("like_count" in cols or "engagement" in cols):
         df["judul"]         = df["caption"].astype(str).str[:120] if "caption" in cols else df["content"].astype(str).str[:120]
         df["sumber"]        = df["username"].astype(str) if "username" in cols else ("Instagram" if "caption" in cols else "TikTok")
         df["ringkasan"]     = df["caption"].astype(str).str[:300] if "caption" in cols else df["content"].astype(str).str[:300]
-        df["link"]          = df["post_url"].astype(str) if "post_url" in cols else (df["video_url"].astype(str) if "video_url" in cols else "-")
+        df["link"]          = df["post_url"].astype(str) if "post_url" in cols else (df["video_url"].astype(str) if "video_url" in cols else (df["url"].astype(str) if "url" in cols else "-"))
         df["tanggal"]       = df["date"].astype(str) if "date" in cols else "-"
         df["_like_count"]   = pd.to_numeric(df["like_count"]    if "like_count"    in df.columns else pd.Series(0, index=df.index), errors="coerce").fillna(0)
         df["_comment_count"]= pd.to_numeric(df["comment_count"] if "comment_count" in df.columns else pd.Series(0, index=df.index), errors="coerce").fillna(0)

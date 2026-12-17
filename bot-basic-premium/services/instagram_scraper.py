@@ -22,6 +22,7 @@ for _p in (str(_root_dir), str(_bp_dir)):
 
 import config  # noqa: E402
 from free_scrapers.common import get_scraper_mode, should_prefer_free  # noqa: E402
+from free_scrapers.data_formatter import clean_and_structure_df, export_clean_csv  # noqa: E402
 from free_scrapers.instagram_free import scrape_instagram_free  # noqa: E402
 
 logger = logging.getLogger("unified")
@@ -175,11 +176,13 @@ def scrape_instagram(target, limit, uid=""):
     if not result["success"]:
         return {"success": False, "message": result["message"]}
     items = result["items"][: int(limit)]
-    df = _clean_df_ig(parse_instagram_data(items, topic=result["label"]))
+    df = clean_and_structure_df(_clean_df_ig(parse_instagram_data(items, topic=result["label"])), "instagram")
+    if df.empty:
+        return {"success": False, "message": "Data kosong setelah diproses."}
     ts = now_wib().strftime("%Y%m%d_%H%M%S")
     safe = re.sub(r"[^a-zA-Z0-9_]", "_", result["label"])[:40]
     path = os.path.join(config.OUTPUT_DIR, f"ig_{safe}_{ts}_{uid}.csv")
-    df.to_csv(path, index=False, sep=";", encoding="utf-8-sig", quoting=csv.QUOTE_ALL, escapechar="\\")
+    export_clean_csv(df, path)
     return {
         "success": True,
         "csv_path": path,
@@ -203,8 +206,8 @@ def scrape_instagram_multi(targets, total_limit, uid=""):
             return {"success": False, "message": f"Target '{tgt}': {result['message']}"}
         all_dfs.append(_clean_df_ig(parse_instagram_data(result["items"][:lim], topic=result["label"])))
         labels.append(result["label"])
-    df_merged = pd.concat(all_dfs, ignore_index=True)
+    df_merged = clean_and_structure_df(pd.concat(all_dfs, ignore_index=True), "instagram")
     ts = now_wib().strftime("%Y%m%d_%H%M%S")
     path = os.path.join(config.OUTPUT_DIR, f"ig_multi_{ts}_{uid}.csv")
-    df_merged.to_csv(path, index=False, sep=";", encoding="utf-8-sig", quoting=csv.QUOTE_ALL, escapechar="\\")
+    export_clean_csv(df_merged, path)
     return {"success": True, "csv_path": path, "count": len(df_merged), "labels": labels, "df": df_merged}

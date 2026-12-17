@@ -21,6 +21,7 @@ for _p in (str(_root_dir), str(_bp_dir)):
         sys.path.insert(0, _p)
 
 import config  # noqa: E402
+from free_scrapers.data_formatter import clean_and_structure_df, export_professional_xlsx  # noqa: E402
 from free_scrapers.discovery_free import enrich_news_dataframe  # noqa: E402
 
 logger = logging.getLogger("unified")
@@ -372,28 +373,24 @@ def generate_ringkasan_eksklusif(judul, ringkasan_rss):
     return ring.strip()
 
 def format_and_save_csv(df, path, keyword="", keyword_list=None):
-    if df.empty: df.to_csv(path, index=False, encoding="utf-8-sig"); return path
-    out = pd.DataFrame()
-    out["No"]                  = range(1, len(df) + 1)
-    out["Judul Berita"]        = df["judul"].apply(lambda x: clean_cell(x, 250))
-    out["Sumber"]              = df["sumber"].apply(lambda x: extract_media(clean_cell(x, 80)))
-    out["Tanggal"]             = df["tanggal"].apply(lambda x: clean_cell(x, 30))
-    out["Ringkasan Eksklusif"] = df.apply(lambda r: generate_ringkasan_eksklusif(r.get("judul", "-"), r.get("ringkasan", "-")), axis=1)
-    out["Link"]                = df["link"].apply(lambda x: clean_cell(x, 300))
-    
+    if df.empty:
+        df.to_csv(path, index=False, encoding="utf-8-sig")
+        return path
+    clean_df = pd.DataFrame()
+    clean_df["judul"] = df["judul"].apply(lambda x: clean_cell(x, 250))
+    clean_df["sumber"] = df["sumber"].apply(lambda x: extract_media(clean_cell(x, 80)))
+    clean_df["tanggal"] = df["tanggal"].apply(lambda x: clean_cell(x, 30))
+    clean_df["ringkasan"] = df.apply(lambda r: generate_ringkasan_eksklusif(r.get("judul", "-"), r.get("ringkasan", "-")), axis=1)
+    clean_df["link"] = df["link"].apply(lambda x: clean_cell(x, 300))
+    clean_df = clean_and_structure_df(clean_df, "news")
+
     xlsx_path = (path.replace(".csv", ".xlsx") if path.endswith(".csv") else path + ".xlsx")
     try:
-        from openpyxl.utils import get_column_letter
-        with pd.ExcelWriter(xlsx_path, engine="openpyxl") as writer:
-            out.to_excel(writer, index=False, sheet_name="Berita")
-            ws = writer.sheets["Berita"]
-            for col_idx, col_name in enumerate(out.columns, 1):
-                ws.column_dimensions[get_column_letter(col_idx)].width = {"No":5,"Judul Berita":60,"Sumber":20,"Tanggal":18,"Ringkasan Eksklusif":80,"Link":50}.get(col_name, 20)
-        return xlsx_path
+        return export_professional_xlsx(clean_df, xlsx_path, "news", keyword=keyword, source_engine="rss+trafilatura")
     except Exception as e:
         print(f"  XLSX gagal ({e}), fallback ke TSV")
         tsv_path = path.replace(".csv", ".tsv") if ".csv" in path else path + ".tsv"
-        out.to_csv(tsv_path, index=False, encoding="utf-8-sig", sep="\t")
+        clean_df.to_csv(tsv_path, index=False, encoding="utf-8-sig", sep="\t")
         return tsv_path
 
 def scrape_news(keywords, limit, uid=""):
@@ -405,8 +402,10 @@ def scrape_news(keywords, limit, uid=""):
         df = enrich_news_dataframe(df, max_enrich=min(15, len(df)))
     except Exception as e:
         logger.warning(f"[News] Enrich artikel dilewati: {e}")
+    kw_str = ", ".join(keywords) if isinstance(keywords, list) else str(keywords)
     ts = now_wib().strftime("%Y%m%d_%H%M%S")
     safe_keyword = re.sub(r"[^a-zA-Z0-9_]", "_", "_".join(keywords) if isinstance(keywords, list) else keywords)[:40]
     path = os.path.join(config.OUTPUT_DIR, f"news_{safe_keyword}_{ts}_{uid}.csv")
-    final_path = format_and_save_csv(df, path)
-    return {"success": True, "csv_path": final_path, "count": len(df), "source": "rss+trafilatura", "df": df}
+    final_path = format_and_save_csv(df, path, keyword=kw_str)
+    clean_df = clean_and_structure_df(df, "news")
+    return {"success": True, "csv_path": final_path, "count": len(clean_df), "source": "rss+trafilatura", "df": clean_df}

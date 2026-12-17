@@ -4,6 +4,8 @@ import html
 import traceback
 import re
 import os
+import sys
+from pathlib import Path
 from telegram.error import NetworkError, TimedOut, RetryAfter
 # pyrefly: ignore [missing-import]
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
@@ -13,6 +15,11 @@ from telegram.ext import Application, CommandHandler, MessageHandler, CallbackQu
 import config
 from database import crud
 from services.ai_responder import get_ai_response
+
+_root_dir = str(Path(__file__).resolve().parent.parent)
+if _root_dir not in sys.path:
+    sys.path.insert(0, _root_dir)
+from free_scrapers.data_formatter import esc_md  # noqa: E402
 
 # Pastikan direktori logs ada sebelum FileHandler dibuat
 os.makedirs("logs", exist_ok=True)
@@ -52,8 +59,8 @@ async def start_cs(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data["history"] = []
 
     teks = (
-        f"👋 *Halo, {user.first_name}!*\n"
-        f"Selamat datang di Pusat Bantuan & Layanan Klien Warung OSINT.\n\n"
+        f"👋 *Halo, {esc_md(user.first_name)}!*\n"
+        f"Selamat datang di Pusat Bantuan & Layanan Klien.\n\n"
         f"Sistem mendeteksi Anda sebagai klien dengan tier:\n"
         f"*{tier_label}*\n\n"
         f"Asisten AI kami siap membantu Anda 24/7. "
@@ -157,8 +164,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 admin_text = (
                     f"📨 *BALASAN DARI USER*\n\n"
                     f"🎫 *ID Tiket:* `{existing_ticket.ticket_id}`\n"
-                    f"👤 *Dari:* {user.first_name} (@{user.username or '-'})\n\n"
-                    f"📝 *Pesan:*\n{pesan}"
+                    f"👤 *Dari:* {esc_md(user.first_name)} (@{esc_md(user.username or '-')})\n\n"
+                    f"📝 *Pesan:*\n{esc_md(pesan)}"
                 )
                 if update.effective_message.photo or update.effective_message.video or update.effective_message.document or update.effective_message.voice:
                     await context.bot.copy_message(
@@ -186,8 +193,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         text=(
                             f"⚠️ *Pesan Susulan (Belum Di-Claim)*\n"
                             f"🎫 `{existing_ticket.ticket_id}`\n"
-                            f"👤 {user.first_name}\n"
-                            f"📝 _{pesan}_"
+                            f"👤 {esc_md(user.first_name)}\n"
+                            f"📝 _{esc_md(pesan)}_"
                         ),
                         parse_mode="Markdown"
                     )
@@ -226,7 +233,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         history = history[-20:]
     context.user_data["history"] = history
 
-    await update.effective_message.reply_text(jawaban_ai, parse_mode="Markdown")
+    try:
+        await update.effective_message.reply_text(jawaban_ai, parse_mode="Markdown")
+    except Exception:
+        await update.effective_message.reply_text(jawaban_ai)
 
 
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):

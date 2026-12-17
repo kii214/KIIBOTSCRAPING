@@ -33,6 +33,13 @@ _root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _root_dir not in sys.path:
     sys.path.insert(0, _root_dir)
 from free_scrapers.common import DATA_DIR, get_engine_status, get_twitter_cookies_path
+from free_scrapers.data_formatter import (
+    build_scrape_brief,
+    esc_md,
+    export_clean_csv,
+    export_professional_xlsx,
+    friendly_error,
+)
 from free_scrapers.osint_recon import run_osint_recon
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -78,7 +85,7 @@ def _build_limit_keyboard(tier: str, max_data: int):
 # Helper: tampilkan menu utama
 # ──────────────────────────────────────────────────────────────────
 def _build_start_text(user, user_data, tier, sisa_hari_str, limits, scheduled_active=0):
-    uname    = f"@{user.username}" if user.username else user.first_name or f"User {user.id}"
+    uname    = esc_md(f"@{user.username}" if user.username else user.first_name or f"User {user.id}")
     tier_ico = "👑 BASIC (VIP)" if tier == "basic" else "💎 PREMIUM (VVIP)"
 
     status_lines = (
@@ -148,7 +155,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not ok:
         public_text = (
             "🤖 *SELAMAT DATANG DI LAYANAN DATA SCRAPER PREMIUM*\n\n"
-            f"Halo, {user.first_name}! Saat ini Anda belum memiliki langganan aktif.\n\n"
+            f"Halo, {esc_md(user.first_name)}! Saat ini Anda belum memiliki langganan aktif.\n\n"
             "Berikut adalah paket langganan yang kami tawarkan:\n\n"
             "👑 *TIER BASIC (VIP)* — Rp 15.000.000 / bln\n"
             "• 10 kali scrape / hari\n"
@@ -192,7 +199,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             try:
                 notif_text = (
                     f"🔔 *Aktivitas User Baru*\n"
-                    f"User @{cur_uname} (ID: `{uid}`) membuka bot (/start) namun *belum berlangganan*."
+                    f"User @{esc_md(cur_uname)} (ID: `{uid}`) membuka bot (/start) namun *belum berlangganan*."
                 )
                 await context.bot.send_message(chat_id=config.ADMIN_GROUP_CHAT_ID, text=notif_text, parse_mode="Markdown")
                 context.user_data["last_start_notif"] = now_ts
@@ -247,7 +254,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             try:
                 admin_notif = (
                     f"🔔 *Aktivitas User*\n"
-                    f"User {cur_uname} (ID: `{uid}`) membuka bot (/start).\n"
+                    f"User {esc_md(cur_uname)} (ID: `{uid}`) membuka bot (/start).\n"
                     f"Tier: {tier.upper()} | Sisa Hari: {sisa_str}"
                 )
                 await context.bot.send_message(chat_id=config.ADMIN_GROUP_CHAT_ID, text=admin_notif, parse_mode="Markdown")
@@ -684,22 +691,26 @@ async def _process_limit(limit: int, update: Update, context: ContextTypes.DEFAU
     if tier == "premium":
         keyboard = [
             [
-                InlineKeyboardButton("📄 CSV",          callback_data="fmt_csv"),
-                InlineKeyboardButton("📋 JSON",         callback_data="fmt_json"),
+                InlineKeyboardButton("📊 Excel (.xlsx)", callback_data="fmt_xlsx"),
+                InlineKeyboardButton("📄 CSV",           callback_data="fmt_csv"),
             ],
             [
-                InlineKeyboardButton("📝 Plain Text",   callback_data="fmt_txt"),
-                InlineKeyboardButton("📦 Semua Format", callback_data="fmt_all"),
+                InlineKeyboardButton("📋 JSON",          callback_data="fmt_json"),
+                InlineKeyboardButton("📝 Plain Text",    callback_data="fmt_txt"),
+            ],
+            [
+                InlineKeyboardButton("📦 Semua Format (Lengkap)", callback_data="fmt_all"),
             ],
         ]
     else:
         keyboard = [
             [
-                InlineKeyboardButton("📄 CSV",          callback_data="fmt_csv"),
-                InlineKeyboardButton("📋 JSON",         callback_data="fmt_json"),
+                InlineKeyboardButton("📊 Excel (.xlsx)", callback_data="fmt_xlsx"),
+                InlineKeyboardButton("📄 CSV",           callback_data="fmt_csv"),
             ],
             [
-                InlineKeyboardButton("📄+📋 Keduanya",  callback_data="fmt_all"),
+                InlineKeyboardButton("📋 JSON",          callback_data="fmt_json"),
+                InlineKeyboardButton("📦 Semua Format",  callback_data="fmt_all"),
             ],
         ]
 
@@ -790,7 +801,7 @@ async def _show_confirm_dialog(query, context):
 
     kw_display = ", ".join(keywords)
     years_str  = f"\n• Periode : {years_back} tahun ke belakang" if years_back > 0 else ""
-    fmt_label  = {"fmt_csv": "CSV", "fmt_json": "JSON", "fmt_txt": "Plain Text", "fmt_all": "Semua Format"}.get(fmt, fmt)
+    fmt_label  = {"fmt_xlsx": "Excel (.xlsx)", "fmt_csv": "CSV", "fmt_json": "JSON", "fmt_txt": "Plain Text", "fmt_all": "Semua Format"}.get(fmt, fmt)
     exec_label = f"Ya (Bahasa {'Indonesia' if lang=='id' else 'English'})" if exec_yes else "Tidak"
 
     confirm_text = (
@@ -868,10 +879,15 @@ async def _run_scrape_and_send(bot, uid, user_data):
     if not result.get("success"):
         err_detail = result.get('message', 'Error tidak diketahui')
         logger.error(f"[SCRAPE GAGAL] uid={uid}: {err_detail}")
+        safe_reason = esc_md(friendly_error(err_detail, platform))
         await bot.send_message(
             chat_id=uid,
-            text="❌ *Scraping gagal.*\n\nTerjadi kendala teknis saat memproses data Anda. "
-                 "Tim kami telah mencatat laporan ini.\n\nSilakan coba lagi atau hubungi CS jika masalah berlanjut.",
+            text=(
+                "❌ *Scraping Gagal*\n"
+                "━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"📌 *Keterangan:* {safe_reason}\n\n"
+                "💡 Silakan cek ulang target/kata kunci, atau hubungi CS bila kendala berlanjut."
+            ),
             parse_mode="Markdown"
         )
         return
@@ -884,44 +900,76 @@ async def _run_scrape_and_send(bot, uid, user_data):
         detail=f"keywords={', '.join(keywords)}, limit={limit}, dapat={count}"
     )
 
-    df        = result.get("df")
-    file_path = result.get("csv_path", "")
+    df         = result.get("df")
+    file_path  = result.get("csv_path", "")
+    src_engine = result.get("source", "")
+    kw_str     = ", ".join(keywords) if keywords else "-"
 
-    await bot.send_message(chat_id=uid, text="⏳ Scraping selesai! Menyiapkan dan mengirim file...")
+    # Kirim Intelligence Brief singkat & rapi terlebih dahulu
+    if df is not None and not df.empty:
+        brief_text = build_scrape_brief(
+            df, platform=platform, keyword=kw_str, source_engine=src_engine, requested=limit
+        )
+        try:
+            await bot.send_message(chat_id=uid, text=brief_text, parse_mode="Markdown")
+        except Exception:
+            await bot.send_message(chat_id=uid, text=brief_text.replace("*", "").replace("`", ""))
+    else:
+        await bot.send_message(chat_id=uid, text="⏳ Scraping selesai! Menyiapkan dan mengirim file...")
 
-    # Generate format tambahan
+    # Siapkan file output terstruktur sesuai pilihan format
+    xlsx_path = ""
+    csv_out   = ""
     json_path = ""
     txt_path  = ""
     if df is not None and not df.empty and file_path:
         try:
             base_path = os.path.splitext(file_path)[0]
+            ext_orig  = os.path.splitext(file_path)[1].lower()
+
+            if fmt in ("fmt_xlsx", "fmt_all"):
+                if ext_orig == ".xlsx" and os.path.exists(file_path):
+                    xlsx_path = file_path
+                else:
+                    xlsx_path = export_professional_xlsx(
+                        df, f"{base_path}.xlsx", platform=platform, keyword=kw_str, source_engine=src_engine
+                    )
+
+            if fmt in ("fmt_csv", "fmt_all"):
+                if ext_orig == ".csv" and os.path.exists(file_path):
+                    csv_out = file_path
+                else:
+                    csv_out = export_clean_csv(df, f"{base_path}.csv")
+
             if fmt in ("fmt_json", "fmt_all"):
                 json_path = f"{base_path}.json"
-                df.to_json(json_path, orient="records", force_ascii=False)
+                df.to_json(json_path, orient="records", force_ascii=False, indent=2)
+
             if fmt in ("fmt_txt", "fmt_all") and tier == "premium":
                 txt_path = f"{base_path}.txt"
-                df.to_csv(txt_path, sep="\t", index=False)
+                df.to_csv(txt_path, sep="\t", index=False, encoding="utf-8-sig")
         except Exception as e:
             logger.error(f"Gagal generate format tambahan: {e}")
 
     # Kirim file
     sent_any = False
-    src_engine = result.get("source", "")
-    src_tag = f" ({src_engine})" if src_engine else ""
+    src_tag = f" | Engine: {src_engine}" if src_engine else ""
     try:
-        if fmt in ("fmt_csv", "fmt_all") and file_path and os.path.exists(file_path):
-            ext = os.path.splitext(file_path)[1].upper().lstrip(".")
-            with open(file_path, "rb") as f:
-                await bot.send_document(chat_id=uid, document=f, filename=os.path.basename(file_path), caption=f"📄 {ext} — {count:,} data{src_tag}")
-            sent_any = True
-        if json_path and os.path.exists(json_path):
-            with open(json_path, "rb") as f:
-                await bot.send_document(chat_id=uid, document=f, filename=os.path.basename(json_path), caption=f"📋 JSON — {count:,} data")
-            sent_any = True
-        if txt_path and os.path.exists(txt_path):
-            with open(txt_path, "rb") as f:
-                await bot.send_document(chat_id=uid, document=f, filename=os.path.basename(txt_path), caption=f"📝 Plain Text — {count:,} data")
-            sent_any = True
+        for fpath, cap_prefix in [
+            (xlsx_path, "📊 Excel Report (Ringkasan + Data)"),
+            (csv_out,   "📄 CSV Terstruktur"),
+            (json_path, "📋 JSON"),
+            (txt_path,  "📝 Plain Text (TSV)"),
+        ]:
+            if fpath and os.path.exists(fpath):
+                with open(fpath, "rb") as f:
+                    await bot.send_document(
+                        chat_id=uid,
+                        document=f,
+                        filename=os.path.basename(fpath),
+                        caption=f"{cap_prefix} — {count:,} data{src_tag}",
+                    )
+                sent_any = True
         if not sent_any:
             await bot.send_message(chat_id=uid, text=f"✅ {count:,} data berhasil diproses, namun file tidak dapat dikirim.")
     except Exception as e:
@@ -1253,9 +1301,9 @@ async def list_tiket(update: Update, context: ContextTypes.DEFAULT_TYPE):
         waktu = t.created_at.strftime("%d %b %Y %H:%M") if t.created_at else "-"
         teks += (
             f"*{i}. {t.ticket_id}* ({status})\n"
-            f"   ├ Dari  : {t.username} (UID: `{t.uid}`)\n"
+            f"   ├ Dari  : {esc_md(t.username)} (UID: `{t.uid}`)\n"
             f"   ├ Waktu : {waktu}\n"
-            f"   └ Pesan : {t.message[:100]}...\n\n"
+            f"   └ Pesan : {esc_md((t.message or '')[:100])}...\n\n"
         )
     await update.effective_message.reply_text(teks, parse_mode="Markdown")
 
@@ -1287,11 +1335,11 @@ async def osint_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     rows = res["results"]
-    preview_lines = [f"• *{r['site']}*: {r['url']}" for r in rows[:20]]
+    preview_lines = [f"• *{esc_md(r['site'])}*: {esc_md(r['url'])}" for r in rows[:20]]
     extra = f"\n_...dan {len(rows) - 20} lainnya di file CSV._" if len(rows) > 20 else ""
     await msg_wait.edit_text(
-        f"✅ *OSINT Recon Selesai* (`{res['tool']}`)\n"
-        f"🎯 Target: `{res['target']}` ({res['kind']})\n"
+        f"✅ *OSINT Recon Selesai* (`{esc_md(res['tool'])}`)\n"
+        f"🎯 Target: `{esc_md(res['target'])}` ({res['kind']})\n"
         f"📊 Ditemukan: *{res['count']}* hasil\n\n"
         + "\n".join(preview_lines)
         + extra,
@@ -1443,7 +1491,7 @@ def main():
                 CallbackQueryHandler(recv_confirm, pattern="^confirm_(yes|no)$"),
             ],
             STATE_FORMAT: [
-                CallbackQueryHandler(recv_format_choice, pattern="^fmt_(csv|json|txt|all)$"),
+                CallbackQueryHandler(recv_format_choice, pattern="^fmt_(xlsx|csv|json|txt|all)$"),
             ],
             STATE_EXEC_SUMMARY: [
                 CallbackQueryHandler(recv_exec_summary, pattern="^exec_(yes|no)$"),

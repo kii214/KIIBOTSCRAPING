@@ -21,6 +21,7 @@ for _p in (str(_root_dir), str(_bp_dir)):
 
 import config  # noqa: E402
 from free_scrapers.common import get_scraper_mode, should_prefer_free  # noqa: E402
+from free_scrapers.data_formatter import clean_and_structure_df, export_clean_csv  # noqa: E402
 from free_scrapers.twitter_free import scrape_twitter_free  # noqa: E402
 
 logger = logging.getLogger("unified")
@@ -289,14 +290,14 @@ def scrape_twitter(keyword, limit, years_back=0, uid=""):
     if not result["success"]:
         return {"success": False, "message": result["message"]}
     items = result["items"][: int(limit)]
-    df = _clean_df_twitter(parse_twitter_data(items, keyword=keyword))
+    df = clean_and_structure_df(_clean_df_twitter(parse_twitter_data(items, keyword=keyword)), "twitter")
     if df.empty:
         return {"success": False, "message": "Data berhasil diambil tapi gagal diparsing."}
     ts = now_wib().strftime("%Y%m%d_%H%M%S")
     safe_kw = re.sub(r"[^a-zA-Z0-9_]", "_", keyword)
     year_tag = f"_{years_back}y" if years_back > 0 else ""
     path = os.path.join(config.OUTPUT_DIR, f"result_{safe_kw}{year_tag}_{ts}_{uid}.csv")
-    df.to_csv(path, index=False, sep=";", encoding="utf-8-sig", quoting=csv.QUOTE_ALL, escapechar="\\")
+    export_clean_csv(df, path)
     strat = result.get("strategy", 1)
     strat_label = ["", "lang:id", "kata indo", "tanpa filter"][strat] if strat <= 3 else ""
     return {
@@ -328,13 +329,12 @@ def scrape_twitter_multi(keywords, total_limit, years_back=0, uid=""):
         if df_kw.empty:
             return {"success": False, "message": f"Keyword '{kw}': data kosong setelah parsing."}
         all_dfs.append(df_kw)
-    final_df = _clean_df_twitter(pd.concat(all_dfs, ignore_index=True))
-    final_df = final_df.drop_duplicates(subset=["content"], keep="first")
+    final_df = clean_and_structure_df(_clean_df_twitter(pd.concat(all_dfs, ignore_index=True)), "twitter")
     ts = now_wib().strftime("%Y%m%d_%H%M%S")
     safe_kws = "_".join(re.sub(r"[^a-zA-Z0-9]", "", kw)[:8] for kw in keywords)
     year_tag = f"_{years_back}y" if years_back > 0 else ""
     path = os.path.join(config.OUTPUT_DIR, f"result_{safe_kws}{year_tag}_{ts}_{uid}.csv")
-    final_df.to_csv(path, index=False, sep=";", encoding="utf-8-sig", quoting=csv.QUOTE_ALL, escapechar="\\")
+    export_clean_csv(final_df, path)
     return {
         "success": True,
         "csv_path": path,
