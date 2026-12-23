@@ -14,6 +14,7 @@ from telegram.ext import Application, CommandHandler, MessageHandler, CallbackQu
 import config
 from database import crud
 from services.ai_responder import get_ai_response
+from services.subscription import ensure_admin_subscription, ensure_all_admins
 
 _root_dir = str(Path(__file__).resolve().parent.parent)
 if _root_dir not in sys.path:
@@ -57,6 +58,8 @@ async def start_cs(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     # Cek Tier user
+    if uid in config.ADMIN_IDS:
+        ensure_admin_subscription(uid)
     user_data = crud.get_user_subscription(uid)
     if not user_data or not user_data.is_active:
         await update.effective_message.reply_text("❌ Maaf, layanan Customer Service ini eksklusif untuk pengguna VIP/VVIP yang aktif.")
@@ -103,6 +106,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = user.id
     pesan = update.effective_message.text or update.effective_message.caption or "[Media Attachment]"
 
+    if uid in config.ADMIN_IDS:
+        ensure_admin_subscription(uid)
     user_data = crud.get_user_subscription(uid)
     if not user_data or not user_data.is_active:
         await update.effective_message.reply_text("❌ Maaf, layanan Customer Service ini eksklusif untuk pengguna VIP/VVIP yang aktif. Ketik /start di bot utama untuk info langganan.")
@@ -267,6 +272,8 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = user.id
     data = query.data
 
+    if uid in config.ADMIN_IDS:
+        ensure_admin_subscription(uid)
     user_data = crud.get_user_subscription(uid)
     if not user_data or not user_data.is_active:
         await query.message.reply_text("❌ Layanan tidak tersedia untuk akun ini.")
@@ -1055,6 +1062,8 @@ def main():
     if not acquire_instance_lock("kiibot_cs", lock_dir=os.path.join(_root_dir, "data")):
         logger.warning("⚠️ Bot CS sudah berjalan di proses lain. Keluar agar tidak bentrok/double.")
         return
+
+    ensure_all_admins()
 
     application = (
         Application.builder()

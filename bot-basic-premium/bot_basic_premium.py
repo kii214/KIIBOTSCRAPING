@@ -27,7 +27,11 @@ from telegram.error import NetworkError, TimedOut, RetryAfter
 
 import config
 from database import crud
-from services.subscription import check_subscription, check_daily_limits
+from services.subscription import (
+    check_daily_limits,
+    check_subscription,
+    ensure_all_admins,
+)
 
 _root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _root_dir not in sys.path:
@@ -1532,6 +1536,8 @@ def main():
     if not acquire_instance_lock("kiibot_basic_premium", lock_dir=os.path.join(_root_dir, "data")):
         print("⚠️ Bot Basic/Premium sudah berjalan di proses lain. Keluar agar tidak bentrok/double.")
         return
+
+    ensure_all_admins()
 
     app = (
         Application.builder()

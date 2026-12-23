@@ -10,11 +10,49 @@ import config
 tz_wib = pytz.timezone(config.TZ)
 
 
+def ensure_admin_subscription(uid: int):
+    """Pastikan UID admin yang terdaftar di ADMIN_IDS selalu aktif sebagai PREMIUM."""
+    if uid not in config.ADMIN_IDS:
+        return None
+    now = datetime.datetime.now(tz_wib).replace(tzinfo=None)
+    user = crud.get_user_subscription(uid)
+    if (
+        not user
+        or not user.is_active
+        or user.tier != "premium"
+        or not user.subscription_end
+        or now > user.subscription_end
+    ):
+        end = now + datetime.timedelta(days=3650)
+        uname = user.username if (user and user.username) else f"admin_{uid}"
+        crud.create_or_update_subscription(
+            uid=uid,
+            username=uname,
+            tier="premium",
+            start_date=now,
+            end_date=end,
+            tokens=config.PREMIUM_TOKENS,
+        )
+        user = crud.get_user_subscription(uid)
+    return user
+
+
+def ensure_all_admins():
+    """Sinkronkan seluruh ADMIN_IDS ke tabel langganan sebagai PREMIUM aktif."""
+    for admin_uid in config.ADMIN_IDS:
+        ensure_admin_subscription(admin_uid)
+
+
 def check_subscription(uid: int):
     """
     Cek apakah user memiliki subscription aktif dan belum expire.
     Return: (True, tier) jika aktif, (False, pesan_error) jika tidak.
     """
+    if uid in config.ADMIN_IDS:
+        user = ensure_admin_subscription(uid)
+        if user:
+            return True, user.tier
+
     user = crud.get_user_subscription(uid)
     if not user or not user.is_active:
         return False, "Tidak ada langganan (subscription) aktif."
@@ -38,6 +76,9 @@ def check_daily_limits(uid: int, tier: str, requested_data: int):
     Otomatis reset counter jika sudah hari baru.
     Return: (True, "OK") atau (False, pesan_error).
     """
+    if uid in config.ADMIN_IDS:
+        return True, "OK"
+
     limits = config.LIMITS.get(tier)
     if not limits:
         return False, "Tier tidak valid."
