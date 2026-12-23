@@ -10,6 +10,8 @@ WorkingDirectory=/root/bot-basic-premium
 ExecStart=/root/bot-basic-premium/venv/bin/python bot_cs.py
 Restart=always
 RestartSec=15
+TimeoutStopSec=5
+KillMode=mixed
 Environment=PYTHONUNBUFFERED=1
 Environment=TZ=Asia/Jakarta
 StandardOutput=append:/root/bot-basic-premium/logs/bot_cs.log
