@@ -42,10 +42,16 @@ from free_scrapers.data_formatter import (
 )
 from free_scrapers.osint_recon import run_osint_recon
 from free_scrapers.tg_helpers import (
+    acquire_instance_lock,
+    check_rate_limit,
+    claim_callback,
     edit_safe_md,
+    release_user_job,
     reply_safe_md,
     sanitize_filename,
     send_safe_md,
+    should_notify_cooldown,
+    try_acquire_user_job,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -156,6 +162,8 @@ def _sisa_hari_str(subscription_end, now):
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     uid  = user.id
+    if update.message and not check_rate_limit("bp_start", uid, cooldown=2.0):
+        return
 
     ok, tier_or_msg = check_subscription(uid)
     if not ok:
@@ -196,27 +204,20 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             [InlineKeyboardButton("💬 Hubungi Admin / Pendaftaran", url=admin_url)]
         ]
         
-        import time
-        now_ts = time.time()
-        last_notif = context.user_data.get("last_start_notif", 0)
-        
-        # Kirim notifikasi ke admin grup jika ada user baru (cooldown 50 menit = 3000 detik)
-        if config.ADMIN_GROUP_CHAT_ID and (now_ts - last_notif) > 3000:
-            try:
-                notif_text = (
-                    f"🔔 *Aktivitas User Baru*\n"
-                    f"User @{esc_md(cur_uname)} (ID: `{uid}`) membuka bot (/start) namun *belum berlangganan*."
-                )
-                await context.bot.send_message(chat_id=config.ADMIN_GROUP_CHAT_ID, text=notif_text, parse_mode="Markdown")
-                context.user_data["last_start_notif"] = now_ts
-            except Exception as e:
-                logger.error(f"Gagal kirim notif start user baru ke admin group: {e}")
-
-        await update.effective_message.reply_text(
-            public_text, 
+        await reply_safe_md(
+            update.effective_message,
+            public_text,
             parse_mode="Markdown",
             reply_markup=InlineKeyboardMarkup(keyboard)
         )
+        if config.ADMIN_GROUP_CHAT_ID and should_notify_cooldown("bp_start_guest", uid, cooldown=1800.0):
+            notif_text = (
+                f"🔔 *Aktivitas User Baru*\n"
+                f"User @{esc_md(cur_uname)} (ID: `{uid}`) membuka bot (/start) namun *belum berlangganan*."
+            )
+            context.application.create_task(
+                send_safe_md(context.bot, config.ADMIN_GROUP_CHAT_ID, notif_text, parse_mode="Markdown")
+            )
         return ConversationHandler.END
 
     tier = tier_or_msg
@@ -253,20 +254,15 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if update.message:
         await reply_safe_md(update.effective_message, teks, reply_markup=markup, parse_mode="Markdown")
-        import time
-        now_ts = time.time()
-        last_notif = context.user_data.get("last_start_notif", 0)
-        if config.ADMIN_GROUP_CHAT_ID and (now_ts - last_notif) > 3000:
-            try:
-                admin_notif = (
-                    f"🔔 *Aktivitas User*\n"
-                    f"User {esc_md(cur_uname)} (ID: `{uid}`) membuka bot (/start).\n"
-                    f"Tier: {tier.upper()} | Sisa Hari: {sisa_str}"
-                )
-                await context.bot.send_message(chat_id=config.ADMIN_GROUP_CHAT_ID, text=admin_notif, parse_mode="Markdown")
-                context.user_data["last_start_notif"] = now_ts
-            except Exception as e:
-                logger.error(f"Gagal kirim notif start ke admin group: {e}")
+        if config.ADMIN_GROUP_CHAT_ID and should_notify_cooldown("bp_start_user", uid, cooldown=1800.0):
+            admin_notif = (
+                f"🔔 *Aktivitas User*\n"
+                f"User {esc_md(cur_uname)} (ID: `{uid}`) membuka bot (/start).\n"
+                f"Tier: {tier.upper()} | Sisa Hari: {sisa_str}"
+            )
+            context.application.create_task(
+                send_safe_md(context.bot, config.ADMIN_GROUP_CHAT_ID, admin_notif, parse_mode="Markdown")
+            )
     else:
         await edit_safe_md(update.callback_query, teks, reply_markup=markup, parse_mode="Markdown")
 
@@ -277,6 +273,10 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ──────────────────────────────────────────────────────────────────
 async def menu_button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
+    if not claim_callback(query, scope="bp:menu", ttl=2.0):
+        try: await query.answer()
+        except Exception: pass
+        return
     await query.answer()
     data  = query.data
 
@@ -414,6 +414,10 @@ async def menu_button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE
 # ──────────────────────────────────────────────────────────────────
 async def conv_entry_news(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
+    if not claim_callback(query, scope="bp:conv", ttl=2.0):
+        try: await query.answer()
+        except Exception: pass
+        return
     await query.answer()
     uid = query.from_user.id
     ok, msg = check_subscription(uid)
@@ -436,6 +440,10 @@ async def conv_entry_news(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def conv_entry_tiktok(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
+    if not claim_callback(query, scope="bp:conv", ttl=2.0):
+        try: await query.answer()
+        except Exception: pass
+        return
     await query.answer()
     uid = query.from_user.id
     ok, msg = check_subscription(uid)
@@ -460,6 +468,10 @@ async def conv_entry_tiktok(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def conv_entry_twitter(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
+    if not claim_callback(query, scope="bp:conv", ttl=2.0):
+        try: await query.answer()
+        except Exception: pass
+        return
     await query.answer()
     uid = query.from_user.id
     ok, msg = check_subscription(uid)
@@ -481,6 +493,10 @@ async def conv_entry_twitter(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
 async def conv_entry_ig(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
+    if not claim_callback(query, scope="bp:conv", ttl=2.0):
+        try: await query.answer()
+        except Exception: pass
+        return
     await query.answer()
     uid = query.from_user.id
     ok, msg = check_subscription(uid)
@@ -503,6 +519,10 @@ async def conv_entry_ig(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # STATE_SCRAPE_TYPE — hanya untuk TikTok
 async def recv_tiktok_type(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
+    if not claim_callback(query, scope="bp:conv", ttl=2.0):
+        try: await query.answer()
+        except Exception: pass
+        return
     await query.answer()
     data  = query.data
 
@@ -627,6 +647,10 @@ async def recv_years_back(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # STATE_LIMIT
 async def recv_limit_choice(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
+    if not claim_callback(query, scope="bp:conv", ttl=2.0):
+        try: await query.answer()
+        except Exception: pass
+        return
     await query.answer()
     data = query.data
     uid = query.from_user.id
@@ -738,6 +762,10 @@ async def _process_limit(limit: int, update: Update, context: ContextTypes.DEFAU
 # STATE_FORMAT
 async def recv_format_choice(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
+    if not claim_callback(query, scope="bp:conv", ttl=2.0):
+        try: await query.answer()
+        except Exception: pass
+        return
     await query.answer()
     
     context.user_data["fmt"] = query.data
@@ -762,6 +790,10 @@ async def recv_format_choice(update: Update, context: ContextTypes.DEFAULT_TYPE)
 # STATE_EXEC_SUMMARY
 async def recv_exec_summary(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
+    if not claim_callback(query, scope="bp:conv", ttl=2.0):
+        try: await query.answer()
+        except Exception: pass
+        return
     await query.answer()
 
     if query.data == "exec_no":
@@ -786,6 +818,10 @@ async def recv_exec_summary(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # STATE_LANG
 async def recv_lang_choice(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
+    if not claim_callback(query, scope="bp:conv", ttl=2.0):
+        try: await query.answer()
+        except Exception: pass
+        return
     await query.answer()
     
     context.user_data["lang"] = "id" if query.data == "lang_id" else "en"
@@ -834,11 +870,15 @@ async def _show_confirm_dialog(query, context):
 # STATE_CONFIRM
 async def recv_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
+    if not claim_callback(query, scope="bp:confirm", ttl=3.0):
+        try: await query.answer()
+        except Exception: pass
+        return
     await query.answer()
     uid   = query.from_user.id
 
     if query.data == "confirm_no":
-        await query.edit_message_text("❌ Scraping dibatalkan.\nKetik /start untuk kembali ke menu.")
+        await edit_safe_md(query, "❌ Scraping dibatalkan.\nKetik /start untuk kembali ke menu.", parse_mode=None)
         context.user_data.clear()
         return ConversationHandler.END
 
@@ -848,14 +888,21 @@ async def recv_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # Validasi limit harian
     ok, msg = check_daily_limits(uid, tier, limit)
     if not ok:
-        await query.edit_message_text(f"❌ {msg}")
+        await edit_safe_md(query, f"❌ {msg}", parse_mode=None)
         context.user_data.clear()
         return ConversationHandler.END
 
-    await query.edit_message_text(
+    if not try_acquire_user_job("bp_scrape", uid, ttl=600.0):
+        await edit_safe_md(query, "⏳ Proses scraping Anda sebelumnya masih berjalan. Mohon tunggu hingga selesai.", parse_mode=None)
+        context.user_data.clear()
+        return ConversationHandler.END
+
+    await edit_safe_md(
+        query,
         "⏳ Sedang memproses scraping di background...\n\n"
         "Anda dapat menutup percakapan ini. Bot akan mengirimkan file hasil scraping dan laporan (jika ada) saat selesai.\n"
-        "Proses ini bisa memakan waktu 1-5 menit."
+        "Proses ini bisa memakan waktu 1-5 menit.",
+        parse_mode=None
     )
 
     # Spawn background task menggunakan PTB API resmi (v20+)
@@ -866,6 +913,13 @@ async def recv_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
     return ConversationHandler.END
 
 async def _run_scrape_and_send(bot, uid, user_data):
+    try:
+        await _run_scrape_and_send_inner(bot, uid, user_data)
+    finally:
+        release_user_job("bp_scrape", uid)
+
+
+async def _run_scrape_and_send_inner(bot, uid, user_data):
     platform   = user_data.get("platform")
     keywords   = user_data.get("keywords", [])
     limit      = user_data.get("limit", 100)
@@ -1319,6 +1373,8 @@ async def list_tiket(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def osint_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Unified OSINT Recon: /osint <username_atau_email>."""
     uid = update.effective_user.id
+    if not check_rate_limit("bp_osint", uid, cooldown=3.0):
+        return
     if uid not in config.ADMIN_IDS:
         ok, err_msg = check_subscription(uid)
         if not ok:
@@ -1332,38 +1388,45 @@ async def osint_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
+    if not try_acquire_user_job("bp_osint", uid, ttl=300.0):
+        await update.effective_message.reply_text("⏳ Proses OSINT sebelumnya masih berjalan. Mohon tunggu hingga selesai.")
+        return
+
     target = context.args[0].strip()
     msg_wait = await reply_safe_md(
         update.effective_message,
         f"⏳ Menjalankan OSINT Recon untuk `{esc_md(target)}`...\n_(Sherlock / Maigret / Holehe)_",
         parse_mode="Markdown"
     )
-    loop = asyncio.get_running_loop()
-    res = await loop.run_in_executor(None, run_osint_recon, target, config.OUTPUT_DIR, str(uid))
-    if not res.get("success"):
-        await edit_safe_md(msg_wait, f"❌ {res.get('message', 'Tidak ditemukan data.')}", parse_mode=None)
-        return
+    try:
+        loop = asyncio.get_running_loop()
+        res = await loop.run_in_executor(None, run_osint_recon, target, config.OUTPUT_DIR, str(uid))
+        if not res.get("success"):
+            await edit_safe_md(msg_wait, f"❌ {res.get('message', 'Tidak ditemukan data.')}", parse_mode=None)
+            return
 
-    rows = res["results"]
-    preview_lines = [f"• *{esc_md(r['site'])}*: `{r['url']}`" for r in rows[:20]]
-    extra = f"\n_...dan {len(rows) - 20} lainnya di file CSV._" if len(rows) > 20 else ""
-    await edit_safe_md(
-        msg_wait,
-        f"✅ *OSINT Recon Selesai* (`{esc_md(res['tool'])}`)\n"
-        f"🎯 Target: `{esc_md(res['target'])}` ({res['kind']})\n"
-        f"📊 Ditemukan: *{res['count']}* hasil\n\n"
-        + "\n".join(preview_lines)
-        + extra,
-        parse_mode="Markdown",
-        disable_web_page_preview=True,
-    )
-    if res.get("csv_path") and os.path.exists(res["csv_path"]):
-        with open(res["csv_path"], "rb") as f:
-            await update.effective_message.reply_document(
-                document=f,
-                filename=os.path.basename(res["csv_path"]),
-                caption=f"📎 OSINT Report — {res['target']} ({res['count']} hasil)",
-            )
+        rows = res["results"]
+        preview_lines = [f"• *{esc_md(r['site'])}*: `{r['url']}`" for r in rows[:20]]
+        extra = f"\n_...dan {len(rows) - 20} lainnya di file CSV._" if len(rows) > 20 else ""
+        await edit_safe_md(
+            msg_wait,
+            f"✅ *OSINT Recon Selesai* (`{esc_md(res['tool'])}`)\n"
+            f"🎯 Target: `{esc_md(res['target'])}` ({res['kind']})\n"
+            f"📊 Ditemukan: *{res['count']}* hasil\n\n"
+            + "\n".join(preview_lines)
+            + extra,
+            parse_mode="Markdown",
+            disable_web_page_preview=True,
+        )
+        if res.get("csv_path") and os.path.exists(res["csv_path"]):
+            with open(res["csv_path"], "rb") as f:
+                await update.effective_message.reply_document(
+                    document=f,
+                    filename=os.path.basename(res["csv_path"]),
+                    caption=f"📎 OSINT Report — {res['target']} ({res['count']} hasil)",
+                )
+    finally:
+        release_user_job("bp_osint", uid)
 
 
 async def scraper_status_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1466,13 +1529,18 @@ def main():
         print("   Contoh: DB_URI=sqlite:///./data/kiibot_premium.db")
         return
 
+    if not acquire_instance_lock("kiibot_basic_premium", lock_dir=os.path.join(_root_dir, "data")):
+        print("⚠️ Bot Basic/Premium sudah berjalan di proses lain. Keluar agar tidak bentrok/double.")
+        return
+
     app = (
         Application.builder()
         .token(config.BOT_TOKEN_BASIC_PREMIUM)
-        .connect_timeout(30)
-        .read_timeout(30)
-        .write_timeout(30)
-        .get_updates_read_timeout(45)   # Toleransi lebih besar untuk long-polling
+        .concurrent_updates(True)
+        .connect_timeout(20)
+        .read_timeout(25)
+        .write_timeout(25)
+        .get_updates_read_timeout(30)   # Toleransi lebih besar untuk long-polling
         .pool_timeout(30)
         .build()
     )
@@ -1548,8 +1616,9 @@ def main():
     app.run_polling(
         allowed_updates=Update.ALL_TYPES,
         drop_pending_updates=True,   # Buang update lama saat restart
+        poll_interval=0.1,
         timeout=30,
-        read_timeout=45,
+        read_timeout=35,
     )
 
 if __name__ == "__main__":

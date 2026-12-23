@@ -12,6 +12,8 @@ from __future__ import annotations
 import logging
 import os
 import re
+import threading
+import time
 from typing import Any
 
 from telegram.error import BadRequest, NetworkError, RetryAfter, TimedOut
@@ -232,3 +234,123 @@ async def handle_telegram_error(update: Any, context: Any, label: str = "bot") -
             )
         except Exception:
             pass
+
+
+# ── Anti-double-click, anti-spam, notification cooldown, and single-instance locks ──
+
+_GUARD_LOCK = threading.Lock()
+_CALLBACK_SEEN: dict[tuple[Any, ...], float] = {}
+_RATE_SEEN: dict[tuple[str, Any], float] = {}
+_ACTIVE_JOBS: dict[tuple[str, int], float] = {}
+_LOCK_HANDLES: list[Any] = []
+
+
+def _prune_dict(store: dict[Any, float], now: float, max_size: int = 4096) -> None:
+    if len(store) < max_size:
+        return
+    expired = [k for k, exp in store.items() if exp <= now]
+    for k in expired:
+        store.pop(k, None)
+
+
+def claim_callback(query: Any, scope: str = "cb", ttl: float = 3.0) -> bool:
+    """
+    Prevent double-execution from double clicks or Telegram callback retries.
+    Returns True only once per (scope, uid, chat_id, message_id, data) within `ttl` seconds.
+    """
+    if query is None:
+        return False
+    uid = getattr(getattr(query, "from_user", None), "id", 0)
+    msg = getattr(query, "message", None)
+    chat_id = getattr(getattr(msg, "chat", None), "id", 0)
+    msg_id = getattr(msg, "message_id", 0)
+    data = getattr(query, "data", "") or ""
+    qid = getattr(query, "id", "") or ""
+    now = time.monotonic()
+
+    msg_key = (scope, "msg", uid, chat_id, msg_id, data)
+    qid_key = (scope, "qid", qid) if qid else None
+
+    with _GUARD_LOCK:
+        _prune_dict(_CALLBACK_SEEN, now)
+        if qid_key and _CALLBACK_SEEN.get(qid_key, 0.0) > now:
+            return False
+        if _CALLBACK_SEEN.get(msg_key, 0.0) > now:
+            return False
+        _CALLBACK_SEEN[msg_key] = now + ttl
+        if qid_key:
+            _CALLBACK_SEEN[qid_key] = now + max(ttl, 60.0)
+        return True
+
+
+def check_rate_limit(bucket: str, uid: int, cooldown: float = 1.5) -> bool:
+    """Return True if user action is allowed, False if clicked/sent faster than `cooldown`."""
+    now = time.monotonic()
+    key = (bucket, uid)
+    with _GUARD_LOCK:
+        _prune_dict(_RATE_SEEN, now)
+        if _RATE_SEEN.get(key, 0.0) > now:
+            return False
+        _RATE_SEEN[key] = now + cooldown
+        return True
+
+
+def should_notify_cooldown(bucket: str, key: Any, cooldown: float = 1800.0) -> bool:
+    """Return True at most once per `cooldown` seconds for a given notification key."""
+    return check_rate_limit(f"notif:{bucket}", key, cooldown=cooldown)
+
+
+def try_acquire_user_job(scope: str, uid: int, ttl: float = 600.0) -> bool:
+    """Prevent the same user from launching duplicate heavy jobs concurrently."""
+    now = time.monotonic()
+    key = (scope, int(uid))
+    with _GUARD_LOCK:
+        exp = _ACTIVE_JOBS.get(key, 0.0)
+        if exp > now:
+            return False
+        _ACTIVE_JOBS[key] = now + ttl
+        return True
+
+
+def release_user_job(scope: str, uid: int) -> None:
+    """Release an active per-user job guard."""
+    with _GUARD_LOCK:
+        _ACTIVE_JOBS.pop((scope, int(uid)), None)
+
+
+def acquire_instance_lock(lock_name: str, lock_dir: str = "./data") -> bool:
+    """
+    Acquire an exclusive non-blocking OS lockfile so only one process per bot runs.
+    Returns True if lock acquired, False if another process already holds it.
+    """
+    try:
+        os.makedirs(lock_dir, exist_ok=True)
+        lock_path = os.path.join(lock_dir, f"{sanitize_filename(lock_name, 'bot')}.lock")
+        fh = open(lock_path, "a+", encoding="utf-8")
+        if os.name == "nt":
+            import msvcrt
+
+            fh.seek(0)
+            try:
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                fh.close()
+                return False
+        else:
+            import fcntl
+
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                fh.close()
+                return False
+
+        fh.seek(0)
+        fh.truncate()
+        fh.write(str(os.getpid()))
+        fh.flush()
+        _LOCK_HANDLES.append(fh)
+        return True
+    except Exception as exc:
+        logger.warning(f"[lock:{lock_name}] Gagal membuat lockfile (lanjut): {exc}")
+        return True

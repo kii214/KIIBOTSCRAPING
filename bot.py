@@ -41,6 +41,8 @@ from config import (
 from free_scrapers.tg_helpers import (
     send_safe_md, reply_safe_md, edit_safe_md,
     sanitize_filename, handle_telegram_error,
+    acquire_instance_lock, claim_callback, check_rate_limit,
+    should_notify_cooldown, try_acquire_user_job, release_user_job,
 )
 
 print("✅ Konfigurasi berhasil dimuat dari .env!")
@@ -2068,9 +2070,11 @@ def _build_year_kb(prefix: str):
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_chat.type != "private" and _get_bot_type(context) != "news": return
     user      = update.effective_user; uid = user.id
+    bot_type  = _get_bot_type(context); bot_label = _get_bot_label(context)
+    if not check_rate_limit(f"cmd_start:{bot_type}", uid, cooldown=2.0):
+        return
     data      = get_or_create_user(uid, user.username or "")
     role      = data.get("role", "guest")
-    bot_type  = _get_bot_type(context); bot_label = _get_bot_label(context)
     tokens     = get_platform_tokens(data, bot_type)
     record_start_log(uid, user.username, user.first_name, role)
     is_premium = role == "premium" or uid in ADMIN_IDS
@@ -2078,12 +2082,6 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     trial_note = "\n⚡ *Anda sedang berada di paket TRIAL*" if pkg == "trial" and is_premium else ""
     uname_str  = f"@{escape_md(user.username)}" if user.username else escape_md(user.first_name or str(uid))
     safe_fname = escape_md(user.first_name or "Pengguna")
-    await notify_admin(context,
-        f"🔔 *[{escape_md(bot_label)}]* User /start\n"
-        f"👤 {uname_str} (`{uid}`)\n"
-        f"💎 Status: {'Premium' if is_premium else 'Guest'}\n"
-        f"🕐 {now_wib_str()}"
-    )
     bot_icons = {"news": "📰", "tiktok": "🎵", "twitter": "🐦", "instagram": "📸"}
     bot_icon  = bot_icons.get(bot_type, "🤖")
     sep = "─" * 30
@@ -2113,14 +2111,24 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         kb = [[InlineKeyboardButton("💰 Lihat Harga Token", callback_data="menu_beli")]]
     await reply_safe_md(update.message, msg, parse_mode=ParseMode.MARKDOWN, reply_markup=InlineKeyboardMarkup(kb))
+    if should_notify_cooldown(f"start_admin:{bot_type}", uid, cooldown=1800.0):
+        asyncio.create_task(notify_admin(
+            context,
+            f"🔔 *[{escape_md(bot_label)}]* User /start\n"
+            f"👤 {uname_str} (`{uid}`)\n"
+            f"💎 Status: {'Premium' if is_premium else 'Guest'}\n"
+            f"🕐 {now_wib_str()}"
+        ))
 
 # ─── /menu ──────────────────────────────────────────────────────────
 async def cmd_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_chat.type != "private" and _get_bot_type(context) != "news": return
     uid       = update.effective_user.id
+    bot_type  = _get_bot_type(context); bot_label = _get_bot_label(context)
+    if not check_rate_limit(f"cmd_menu:{bot_type}", uid, cooldown=1.5):
+        return
     data      = get_or_create_user(uid)
     role      = data.get("role", "guest")
-    bot_type  = _get_bot_type(context); bot_label = _get_bot_label(context)
     tokens     = get_platform_tokens(data, bot_type)
     is_premium = role == "premium" or uid in ADMIN_IDS
     pkg = data.get("package", "regular")
@@ -2600,28 +2608,36 @@ async def cmd_scrape_logs(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cmd_osint(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
+    bot_type = _get_bot_type(context)
+    if not check_rate_limit(f"cmd_osint:{bot_type}", uid, cooldown=3.0):
+        return
     udata = get_or_create_user(uid, update.effective_user.username or "")
     if uid not in ADMIN_IDS and udata.get("role") != "premium":
         await update.message.reply_text("❌ Fitur `/osint` hanya untuk user berlangganan / premium.", parse_mode=ParseMode.MARKDOWN); return
     if not context.args:
         await update.message.reply_text("🔎 *OSINT RECON*\nGunakan:\n• `/osint username_target`\n• `/osint email@domain.com`", parse_mode=ParseMode.MARKDOWN); return
+    if not try_acquire_user_job(f"osint:{bot_type}", uid, ttl=300.0):
+        await update.message.reply_text("⏳ Proses OSINT sebelumnya masih berjalan. Mohon tunggu hingga selesai."); return
     target = context.args[0].strip()
     msg_wait = await reply_safe_md(update.message, f"⏳ Menjalankan OSINT Recon untuk `{escape_md(target)}`...", parse_mode=ParseMode.MARKDOWN)
-    loop = asyncio.get_running_loop()
-    res = await loop.run_in_executor(None, run_osint_recon, target, OUTPUT_DIR, str(uid))
-    if not res.get("success"):
-        await edit_safe_md(msg_wait, f"❌ {res.get('message', 'Tidak ditemukan data.')}", parse_mode=None); return
-    rows = res["results"]
-    preview = "\n".join(f"• *{escape_md(r['site'])}*: `{r['url']}`" for r in rows[:20])
-    extra = f"\n_...dan {len(rows) - 20} lainnya di file CSV._" if len(rows) > 20 else ""
-    await edit_safe_md(
-        msg_wait,
-        f"✅ *OSINT Recon Selesai* (`{escape_md(res['tool'])}`)\n🎯 Target: `{escape_md(res['target'])}` ({res['kind']})\n📊 Ditemukan: *{res['count']}* hasil\n\n{preview}{extra}",
-        parse_mode=ParseMode.MARKDOWN, disable_web_page_preview=True
-    )
-    if res.get("csv_path") and os.path.exists(res["csv_path"]):
-        with open(res["csv_path"], "rb") as f:
-            await update.message.reply_document(document=f, filename=os.path.basename(res["csv_path"]), caption=f"📎 OSINT Report — {res['target']} ({res['count']} hasil)")
+    try:
+        loop = asyncio.get_running_loop()
+        res = await loop.run_in_executor(None, run_osint_recon, target, OUTPUT_DIR, str(uid))
+        if not res.get("success"):
+            await edit_safe_md(msg_wait, f"❌ {res.get('message', 'Tidak ditemukan data.')}", parse_mode=None); return
+        rows = res["results"]
+        preview = "\n".join(f"• *{escape_md(r['site'])}*: `{r['url']}`" for r in rows[:20])
+        extra = f"\n_...dan {len(rows) - 20} lainnya di file CSV._" if len(rows) > 20 else ""
+        await edit_safe_md(
+            msg_wait,
+            f"✅ *OSINT Recon Selesai* (`{escape_md(res['tool'])}`)\n🎯 Target: `{escape_md(res['target'])}` ({res['kind']})\n📊 Ditemukan: *{res['count']}* hasil\n\n{preview}{extra}",
+            parse_mode=ParseMode.MARKDOWN, disable_web_page_preview=True
+        )
+        if res.get("csv_path") and os.path.exists(res["csv_path"]):
+            with open(res["csv_path"], "rb") as f:
+                await update.message.reply_document(document=f, filename=os.path.basename(res["csv_path"]), caption=f"📎 OSINT Report — {res['target']} ({res['count']} hasil)")
+    finally:
+        release_user_job(f"osint:{bot_type}", uid)
 
 async def cmd_scraper_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id not in ADMIN_IDS: await update.message.reply_text("⛔ Admin only."); return
@@ -2659,38 +2675,49 @@ async def cmd_set_cookies(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ═══════════════════════════════════════════════════════════════════
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
+    bot_type = _get_bot_type(context)
+    if not claim_callback(query, scope=f"ketengan:{bot_type}", ttl=3.0):
+        try:
+            await query.answer()
+        except Exception:
+            pass
+        return
     await query.answer()
     uid  = query.from_user.id
     data_str = query.data
     udata = get_or_create_user(uid, query.from_user.username or "")
     is_premium = udata.get("role") == "premium" or uid in ADMIN_IDS
-    bot_type = _get_bot_type(context)
 
     # ── post_scrape_summary — langsung proses tanpa upload ulang ──
     if data_str == "post_scrape_summary":
-        csv_path = context.user_data.get("last_csv_path", "")
-        keyword  = context.user_data.get("last_keyword", "data")
+        csv_path = context.user_data.pop("last_csv_path", "")
+        keyword  = context.user_data.pop("last_keyword", "data")
+        context.user_data.pop("last_platform", None)
         if not csv_path or not os.path.exists(csv_path):
-            await query.edit_message_text("❌ File CSV tidak ditemukan. Gunakan /executive dan upload manual."); return
+            await edit_safe_md(query, "❌ File data tidak ditemukan. Gunakan /executive dan upload manual.", parse_mode=None); return
         tokens = get_platform_tokens(udata, bot_type)
         if tokens < EXEC_SUMMARY_TOKEN_COST:
-            await query.edit_message_text(f"❌ Token tidak cukup. Punya: {tokens}, butuh: {EXEC_SUMMARY_TOKEN_COST} token.\n\n💰 Beli token: /beli"); return
-        await query.edit_message_text("⏳ *Membuat Executive Summary...*", parse_mode=ParseMode.MARKDOWN)
+            await edit_safe_md(query, f"❌ Token tidak cukup. Punya: {tokens}, butuh: {EXEC_SUMMARY_TOKEN_COST} token.\n\n💰 Beli token: /beli", parse_mode=None); return
+        if not try_acquire_user_job(f"exec:{bot_type}", uid, ttl=300.0):
+            await edit_safe_md(query, "⏳ Pembuatan Executive Summary sebelumnya masih berjalan...", parse_mode=None); return
+        await edit_safe_md(query, "⏳ *Membuat Executive Summary...*", parse_mode=ParseMode.MARKDOWN)
         try:
+            loop = asyncio.get_running_loop()
             ext = os.path.splitext(csv_path)[1].lower()
             if ext in [".csv", ".tsv"]:
-                df = pd.read_csv(csv_path, sep=None, engine="python", on_bad_lines="skip")
+                df = await loop.run_in_executor(None, lambda: pd.read_csv(csv_path, sep=None, engine="python", on_bad_lines="skip"))
             else:
-                df = pd.read_excel(csv_path)
+                df = await loop.run_in_executor(None, pd.read_excel, csv_path)
             if df.empty:
-                await query.edit_message_text("❌ File CSV kosong."); return
-            charts = generate_charts(df, keyword, "auto", OUTPUT_DIR)
-            pdf    = generate_news_pdf(df, keyword, charts, OUTPUT_DIR)
+                await edit_safe_md(query, "❌ File CSV kosong.", parse_mode=None); return
+            charts = await loop.run_in_executor(None, generate_charts, df, keyword, "auto", OUTPUT_DIR)
+            pdf    = await loop.run_in_executor(None, generate_news_pdf, df, keyword, charts, OUTPUT_DIR)
             ok, msg_tok = deduct_flat_tokens(uid, EXEC_SUMMARY_TOKEN_COST, bot_type)
             if not ok:
-                await query.edit_message_text(f"❌ {msg_tok}"); return
+                await edit_safe_md(query, f"❌ {msg_tok}", parse_mode=None); return
             udata_now = get_or_create_user(uid)
-            await query.edit_message_text(
+            await edit_safe_md(
+                query,
                 f"✅ *Executive Summary Selesai!*\n"
                 f"📊 Data: {len(df)} baris | Chart: {len(charts)} grafik\n"
                 f"🎯 Token sisa: *{get_platform_tokens(udata_now, bot_type)}*",
@@ -2703,12 +2730,11 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if pdf and os.path.exists(pdf):
                 with open(pdf, "rb") as f:
                     await query.message.reply_document(document=f, filename=os.path.basename(pdf), caption="📊 Executive Summary PDF")
-            context.user_data.pop("last_csv_path", None)
-            context.user_data.pop("last_keyword", None)
-            context.user_data.pop("last_platform", None)
         except Exception as e:
             logger.exception(f"Post-scrape summary error: {e}")
             await edit_safe_md(query, f"❌ {friendly_error(e)}", parse_mode=None)
+        finally:
+            release_user_job(f"exec:{bot_type}", uid)
         return
 
     # ── post_scrape_skip ──────────────────────────────────────────
@@ -3109,206 +3135,246 @@ async def _send_ketengan_result(msg_ref, context, uid, platform: str, keyword: s
 async def _do_news_scrape(query_or_msg, context, uid, limit):
     """Eksekusi scraping berita, kirim hasil ke user."""
     bot_type = _get_bot_type(context)
-    keyword  = context.user_data.pop("scrape_keyword", "")
-    media   = context.user_data.pop("scrape_media", "ALL")
-    cat     = context.user_data.pop("scrape_cat", None)
-    is_edit = hasattr(query_or_msg, "edit_message_text")
-
-    # Validasi token
-    ok, msg_tok, needed = validate_and_deduct_tokens(uid, limit, bot_type)
-    if not ok:
-        txt = f"❌ {msg_tok}\n\n💰 Beli token: /beli"
-        if is_edit: await query_or_msg.edit_message_text(txt)
+    is_edit  = hasattr(query_or_msg, "edit_message_text")
+    if not try_acquire_user_job(f"scrape:{bot_type}", uid, ttl=600.0):
+        txt = "⏳ Scraping Anda sebelumnya masih berjalan. Mohon tunggu hingga selesai."
+        if is_edit: await edit_safe_md(query_or_msg, txt, parse_mode=None)
         else: await query_or_msg.reply_text(txt)
         return
 
-    # Mulai scraping
-    status_txt = f"⏳ *Scraping berita...*\n📂 Media: {esc_md(media or cat or 'Semua')}\n🔑 Keyword: {esc_md(keyword or '(semua)')}\n📊 Target: {limit} data"
-    if is_edit:
-        await edit_safe_md(query_or_msg, status_txt, parse_mode=ParseMode.MARKDOWN)
-        msg_ref = query_or_msg.message
-    else:
-        msg_ref = await reply_safe_md(query_or_msg, status_txt, parse_mode=ParseMode.MARKDOWN)
-
     try:
-        # Tentukan sources
-        if cat:
-            sources = CATEGORY_GROUPS.get(cat, list(RSS_SOURCES.keys()))
-        elif media == "ALL" or not media:
-            sources = list(RSS_SOURCES.keys())
-        else:
-            sources = MEDIA_GROUPS.get(media, [k for k in RSS_SOURCES if media.lower() in k.lower()])
-            if not sources:
-                sources = list(RSS_SOURCES.keys())
+        keyword = context.user_data.pop("scrape_keyword", "")
+        media   = context.user_data.pop("scrape_media", "ALL")
+        cat     = context.user_data.pop("scrape_cat", None)
 
-        kw_list = [keyword] if keyword and keyword != "-" else None
-        df = crawl_all(sources, keywords=kw_list, max_items=200, target_count=limit)
-
-        if df is None or df.empty:
-            refund_tokens(uid, needed, "news")
-            await msg_ref.edit_text("❌ Tidak ada berita ditemukan untuk kata kunci tersebut. Token dikembalikan.", parse_mode=ParseMode.MARKDOWN)
+        # Validasi token
+        ok, msg_tok, needed = validate_and_deduct_tokens(uid, limit, bot_type)
+        if not ok:
+            txt = f"❌ {msg_tok}\n\n💰 Beli token: /beli"
+            if is_edit: await edit_safe_md(query_or_msg, txt, parse_mode=None)
+            else: await query_or_msg.reply_text(txt)
             return
 
-        df = df.head(limit)
+        # Mulai scraping
+        status_txt = f"⏳ *Scraping berita...*\n📂 Media: {esc_md(media or cat or 'Semua')}\n🔑 Keyword: {esc_md(keyword or '(semua)')}\n📊 Target: {limit} data"
+        if is_edit:
+            await edit_safe_md(query_or_msg, status_txt, parse_mode=ParseMode.MARKDOWN)
+            msg_ref = query_or_msg.message
+        else:
+            msg_ref = await reply_safe_md(query_or_msg, status_txt, parse_mode=ParseMode.MARKDOWN)
+
         try:
-            df = enrich_news_dataframe(df, max_enrich=min(15, len(df)))
-        except Exception as _e:
-            logger.warning(f"[News] Enrich artikel dilewati: {_e}")
-        ts   = now_wib().strftime("%Y%m%d_%H%M%S")
-        safe = re.sub(r"[^a-zA-Z0-9_]", "_", keyword or cat or media or "all")[:30]
-        path_csv  = os.path.join(OUTPUT_DIR, f"berita_{safe}_{ts}_{uid}.csv")
-        xlsx_path = format_and_save_csv(df, path_csv, keyword=keyword or cat or media or "")
-        clean_df  = clean_and_structure_df(df, "news")
+            # Tentukan sources
+            if cat:
+                sources = CATEGORY_GROUPS.get(cat, list(RSS_SOURCES.keys()))
+            elif media == "ALL" or not media:
+                sources = list(RSS_SOURCES.keys())
+            else:
+                sources = MEDIA_GROUPS.get(media, [k for k in RSS_SOURCES if media.lower() in k.lower()])
+                if not sources:
+                    sources = list(RSS_SOURCES.keys())
 
-        record_scrape_history(uid, keyword or cat or media or "all", len(df))
-        record_scrape_log(uid, "", "", "news", keyword or cat or media or "all", limit, len(df), needed, True)
+            kw_list = [keyword] if keyword and keyword != "-" else None
+            loop = asyncio.get_running_loop()
+            df = await loop.run_in_executor(None, lambda: crawl_all(sources, keywords=kw_list, max_items=200, target_count=limit))
 
-        file_path = xlsx_path if xlsx_path and os.path.exists(xlsx_path) else path_csv
-        await _send_ketengan_result(
-            msg_ref, context, uid, "news", keyword or cat or media or "Semua", limit,
-            {"count": len(df), "xlsx_path": file_path, "csv_path": "", "source": "rss+trafilatura", "df": clean_df},
-            needed,
-            extra_lines=[f"📂 *Media:* {esc_md(media or cat or 'Semua')}"]
-        )
-    except Exception as e:
-        refund_tokens(uid, needed, "news")
-        logger.exception(f"News scrape error: {e}")
-        await msg_ref.edit_text(f"❌ {friendly_error(e, 'news')}\nToken dikembalikan.")
+            if df is None or df.empty:
+                refund_tokens(uid, needed, "news")
+                await edit_safe_md(msg_ref, "❌ Tidak ada berita ditemukan untuk kata kunci tersebut. Token dikembalikan.", parse_mode=None)
+                return
+
+            df = df.head(limit)
+            try:
+                df = await loop.run_in_executor(None, lambda: enrich_news_dataframe(df, max_enrich=min(15, len(df))))
+            except Exception as _e:
+                logger.warning(f"[News] Enrich artikel dilewati: {_e}")
+            ts   = now_wib().strftime("%Y%m%d_%H%M%S")
+            safe = sanitize_filename(keyword or cat or media or "all", default="all", max_len=30)
+            path_csv  = os.path.join(OUTPUT_DIR, f"berita_{safe}_{ts}_{uid}.csv")
+            xlsx_path = await loop.run_in_executor(None, lambda: format_and_save_csv(df, path_csv, keyword=keyword or cat or media or ""))
+            clean_df  = clean_and_structure_df(df, "news")
+
+            record_scrape_history(uid, keyword or cat or media or "all", len(df))
+            record_scrape_log(uid, "", "", "news", keyword or cat or media or "all", limit, len(df), needed, True)
+
+            file_path = xlsx_path if xlsx_path and os.path.exists(xlsx_path) else path_csv
+            await _send_ketengan_result(
+                msg_ref, context, uid, "news", keyword or cat or media or "Semua", limit,
+                {"count": len(df), "xlsx_path": file_path, "csv_path": "", "source": "rss+trafilatura", "df": clean_df},
+                needed,
+                extra_lines=[f"📂 *Media:* {esc_md(media or cat or 'Semua')}"]
+            )
+        except Exception as e:
+            refund_tokens(uid, needed, "news")
+            logger.exception(f"News scrape error: {e}")
+            await edit_safe_md(msg_ref, f"❌ {friendly_error(e, 'news')}\nToken dikembalikan.", parse_mode=None)
+    finally:
+        release_user_job(f"scrape:{bot_type}", uid)
 
 async def _do_tiktok_scrape(query_or_msg, context, uid, limit):
-    bot_type  = _get_bot_type(context)
-    keyword   = context.user_data.pop("tt_keyword", "")
-    tt_type   = context.user_data.pop("tt_type", "trending")
-    is_multi  = context.user_data.pop("tt_multi_keywords", None)
-    is_edit   = hasattr(query_or_msg, "edit_message_text")
-
-    ok, msg_tok, needed = validate_and_deduct_tokens(uid, limit, bot_type)
-    if not ok:
-        txt = f"❌ {msg_tok}\n\n💰 Beli token: /beli"
-        if is_edit: await query_or_msg.edit_message_text(txt)
+    bot_type = _get_bot_type(context)
+    is_edit  = hasattr(query_or_msg, "edit_message_text")
+    if not try_acquire_user_job(f"scrape:{bot_type}", uid, ttl=600.0):
+        txt = "⏳ Scraping Anda sebelumnya masih berjalan. Mohon tunggu hingga selesai."
+        if is_edit: await edit_safe_md(query_or_msg, txt, parse_mode=None)
         else: await query_or_msg.reply_text(txt)
         return
 
-    status_txt = f"⏳ *Scraping TikTok...*\n🔑 Keyword: {esc_md(keyword)}\n📊 Target: {limit} data"
-    if is_edit:
-        await edit_safe_md(query_or_msg, status_txt, parse_mode=ParseMode.MARKDOWN)
-        msg_ref = query_or_msg.message
-    else:
-        msg_ref = await reply_safe_md(query_or_msg, status_txt, parse_mode=ParseMode.MARKDOWN)
-
     try:
-        if is_multi:
-            result = scrape_tiktok_multi(is_multi, tt_type, limit, uid=uid)
-        else:
-            result = scrape_tiktok(tt_type, keyword, limit, uid=uid)
+        keyword   = context.user_data.pop("tt_keyword", "")
+        tt_type   = context.user_data.pop("tt_type", "trending")
+        is_multi  = context.user_data.pop("tt_multi_keywords", None)
 
-        if not result["success"]:
-            refund_tokens(uid, needed, "tiktok")
-            await msg_ref.edit_text(f"❌ {friendly_error(result.get('message'), 'tiktok')}\n\nToken dikembalikan.")
+        ok, msg_tok, needed = validate_and_deduct_tokens(uid, limit, bot_type)
+        if not ok:
+            txt = f"❌ {msg_tok}\n\n💰 Beli token: /beli"
+            if is_edit: await edit_safe_md(query_or_msg, txt, parse_mode=None)
+            else: await query_or_msg.reply_text(txt)
             return
 
-        _tt_got = result.get("count", 0)
-        actual_cost = calculate_tokens_needed(_tt_got)
-        if actual_cost < needed:
-            refund_tokens(uid, needed - actual_cost, "tiktok")
-        record_scrape_history(uid, keyword, limit, extra="tiktok")
-        record_scrape_log(uid, "", "", "tiktok", keyword, limit, _tt_got, actual_cost, True)
-        await _send_ketengan_result(msg_ref, context, uid, "tiktok", keyword, limit, result, actual_cost)
-    except Exception as e:
-        refund_tokens(uid, needed, "tiktok")
-        logger.exception(f"TikTok scrape error: {e}")
-        await msg_ref.edit_text(f"❌ {friendly_error(e, 'tiktok')}\nToken dikembalikan.")
+        status_txt = f"⏳ *Scraping TikTok...*\n🔑 Keyword: {esc_md(keyword)}\n📊 Target: {limit} data"
+        if is_edit:
+            await edit_safe_md(query_or_msg, status_txt, parse_mode=ParseMode.MARKDOWN)
+            msg_ref = query_or_msg.message
+        else:
+            msg_ref = await reply_safe_md(query_or_msg, status_txt, parse_mode=ParseMode.MARKDOWN)
+
+        try:
+            loop = asyncio.get_running_loop()
+            if is_multi:
+                result = await loop.run_in_executor(None, lambda: scrape_tiktok_multi(is_multi, tt_type, limit, uid=uid))
+            else:
+                result = await loop.run_in_executor(None, lambda: scrape_tiktok(tt_type, keyword, limit, uid=uid))
+
+            if not result["success"]:
+                refund_tokens(uid, needed, "tiktok")
+                await edit_safe_md(msg_ref, f"❌ {friendly_error(result.get('message'), 'tiktok')}\n\nToken dikembalikan.", parse_mode=None)
+                return
+
+            _tt_got = result.get("count", 0)
+            actual_cost = calculate_tokens_needed(_tt_got)
+            if actual_cost < needed:
+                refund_tokens(uid, needed - actual_cost, "tiktok")
+            record_scrape_history(uid, keyword, limit, extra="tiktok")
+            record_scrape_log(uid, "", "", "tiktok", keyword, limit, _tt_got, actual_cost, True)
+            await _send_ketengan_result(msg_ref, context, uid, "tiktok", keyword, limit, result, actual_cost)
+        except Exception as e:
+            refund_tokens(uid, needed, "tiktok")
+            logger.exception(f"TikTok scrape error: {e}")
+            await edit_safe_md(msg_ref, f"❌ {friendly_error(e, 'tiktok')}\nToken dikembalikan.", parse_mode=None)
+    finally:
+        release_user_job(f"scrape:{bot_type}", uid)
 
 async def _do_ig_scrape(query_or_msg, context, uid, limit):
-    bot_type  = _get_bot_type(context)
-    keyword   = context.user_data.pop("ig_keyword", "")
-    ig_type   = context.user_data.pop("ig_type", "hashtag")
-    is_multi  = context.user_data.pop("ig_multi_targets", None)
-    is_edit   = hasattr(query_or_msg, "edit_message_text")
-
-    ok, msg_tok, needed = validate_and_deduct_tokens(uid, limit, bot_type)
-    if not ok:
-        txt = f"❌ {msg_tok}\n\n💰 Beli token: /beli"
-        if is_edit: await query_or_msg.edit_message_text(txt)
+    bot_type = _get_bot_type(context)
+    is_edit  = hasattr(query_or_msg, "edit_message_text")
+    if not try_acquire_user_job(f"scrape:{bot_type}", uid, ttl=600.0):
+        txt = "⏳ Scraping Anda sebelumnya masih berjalan. Mohon tunggu hingga selesai."
+        if is_edit: await edit_safe_md(query_or_msg, txt, parse_mode=None)
         else: await query_or_msg.reply_text(txt)
         return
 
-    status_txt = f"⏳ *Scraping Instagram...*\n🔑 Target: {esc_md(keyword)}\n📊 Target: {limit} data"
-    if is_edit:
-        await edit_safe_md(query_or_msg, status_txt, parse_mode=ParseMode.MARKDOWN)
-        msg_ref = query_or_msg.message
-    else:
-        msg_ref = await reply_safe_md(query_or_msg, status_txt, parse_mode=ParseMode.MARKDOWN)
-
     try:
-        if is_multi:
-            result = scrape_instagram_multi(is_multi, limit, uid=uid)
-        else:
-            result = scrape_instagram(keyword, limit, uid=uid)
+        keyword   = context.user_data.pop("ig_keyword", "")
+        ig_type   = context.user_data.pop("ig_type", "hashtag")
+        is_multi  = context.user_data.pop("ig_multi_targets", None)
 
-        if not result["success"]:
-            refund_tokens(uid, needed, "instagram")
-            await msg_ref.edit_text(f"❌ {friendly_error(result.get('message'), 'instagram')}\n\nToken dikembalikan.")
+        ok, msg_tok, needed = validate_and_deduct_tokens(uid, limit, bot_type)
+        if not ok:
+            txt = f"❌ {msg_tok}\n\n💰 Beli token: /beli"
+            if is_edit: await edit_safe_md(query_or_msg, txt, parse_mode=None)
+            else: await query_or_msg.reply_text(txt)
             return
 
-        _ig_got = result.get("count", 0)
-        actual_cost = calculate_tokens_needed(_ig_got)
-        if actual_cost < needed:
-            refund_tokens(uid, needed - actual_cost, "instagram")
-        record_scrape_history(uid, keyword, limit, extra="instagram")
-        record_scrape_log(uid, "", "", "instagram", keyword, limit, _ig_got, actual_cost, True)
-        await _send_ketengan_result(msg_ref, context, uid, "instagram", keyword, limit, result, actual_cost)
-    except Exception as e:
-        refund_tokens(uid, needed, "instagram")
-        logger.exception(f"IG scrape error: {e}")
-        await msg_ref.edit_text(f"❌ {friendly_error(e, 'instagram')}\nToken dikembalikan.")
+        status_txt = f"⏳ *Scraping Instagram...*\n🔑 Target: {esc_md(keyword)}\n📊 Target: {limit} data"
+        if is_edit:
+            await edit_safe_md(query_or_msg, status_txt, parse_mode=ParseMode.MARKDOWN)
+            msg_ref = query_or_msg.message
+        else:
+            msg_ref = await reply_safe_md(query_or_msg, status_txt, parse_mode=ParseMode.MARKDOWN)
+
+        try:
+            loop = asyncio.get_running_loop()
+            if is_multi:
+                result = await loop.run_in_executor(None, lambda: scrape_instagram_multi(is_multi, limit, uid=uid))
+            else:
+                result = await loop.run_in_executor(None, lambda: scrape_instagram(keyword, limit, uid=uid))
+
+            if not result["success"]:
+                refund_tokens(uid, needed, "instagram")
+                await edit_safe_md(msg_ref, f"❌ {friendly_error(result.get('message'), 'instagram')}\n\nToken dikembalikan.", parse_mode=None)
+                return
+
+            _ig_got = result.get("count", 0)
+            actual_cost = calculate_tokens_needed(_ig_got)
+            if actual_cost < needed:
+                refund_tokens(uid, needed - actual_cost, "instagram")
+            record_scrape_history(uid, keyword, limit, extra="instagram")
+            record_scrape_log(uid, "", "", "instagram", keyword, limit, _ig_got, actual_cost, True)
+            await _send_ketengan_result(msg_ref, context, uid, "instagram", keyword, limit, result, actual_cost)
+        except Exception as e:
+            refund_tokens(uid, needed, "instagram")
+            logger.exception(f"IG scrape error: {e}")
+            await edit_safe_md(msg_ref, f"❌ {friendly_error(e, 'instagram')}\nToken dikembalikan.", parse_mode=None)
+    finally:
+        release_user_job(f"scrape:{bot_type}", uid)
 
 async def _do_twitter_scrape(query_or_msg, context, uid, limit):
     bot_type = _get_bot_type(context)
-    keyword  = context.user_data.pop("tw_keyword", "")
-    years    = context.user_data.pop("tw_years", 0)
-    is_multi = context.user_data.pop("tw_multi_keywords", None)
     is_edit  = hasattr(query_or_msg, "edit_message_text")
-
-    ok, msg_tok, needed = validate_and_deduct_tokens(uid, limit, bot_type)
-    if not ok:
-        txt = f"❌ {msg_tok}\n\n💰 Beli token: /beli"
-        if is_edit: await query_or_msg.edit_message_text(txt)
+    if not try_acquire_user_job(f"scrape:{bot_type}", uid, ttl=600.0):
+        txt = "⏳ Scraping Anda sebelumnya masih berjalan. Mohon tunggu hingga selesai."
+        if is_edit: await edit_safe_md(query_or_msg, txt, parse_mode=None)
         else: await query_or_msg.reply_text(txt)
         return
 
-    status_txt = f"⏳ *Scraping Twitter/X...*\n🔑 Keyword: {esc_md(keyword)}\n📊 Target: {limit} data"
-    if is_edit:
-        await edit_safe_md(query_or_msg, status_txt, parse_mode=ParseMode.MARKDOWN)
-        msg_ref = query_or_msg.message
-    else:
-        msg_ref = await reply_safe_md(query_or_msg, status_txt, parse_mode=ParseMode.MARKDOWN)
-
     try:
-        if is_multi:
-            result = scrape_twitter_multi(is_multi, limit, years_back=years, uid=uid)
-        else:
-            result = scrape_twitter(keyword, limit, years_back=years, uid=uid)
+        keyword  = context.user_data.pop("tw_keyword", "")
+        years    = context.user_data.pop("tw_years", 0)
+        is_multi = context.user_data.pop("tw_multi_keywords", None)
 
-        if not result["success"]:
-            refund_tokens(uid, needed, "twitter")
-            await msg_ref.edit_text(f"❌ {friendly_error(result.get('message'), 'twitter')}\n\nToken dikembalikan.")
+        ok, msg_tok, needed = validate_and_deduct_tokens(uid, limit, bot_type)
+        if not ok:
+            txt = f"❌ {msg_tok}\n\n💰 Beli token: /beli"
+            if is_edit: await edit_safe_md(query_or_msg, txt, parse_mode=None)
+            else: await query_or_msg.reply_text(txt)
             return
 
-        _got   = result.get("count", 0)
-        actual_cost = calculate_tokens_needed(_got)
-        if actual_cost < needed:
-            refund_tokens(uid, needed - actual_cost, "twitter")
-        record_scrape_history(uid, keyword, limit, extra=years)
-        record_scrape_log(uid, "", "", "twitter", keyword, limit, _got, actual_cost, True)
-        await _send_ketengan_result(
-            msg_ref, context, uid, "twitter", keyword, limit, result, actual_cost,
-            extra_lines=[f"📅 *Periode:* {esc_md(result.get('date_label', 'Semua waktu'))}"]
-        )
-    except Exception as e:
-        refund_tokens(uid, needed, "twitter")
-        logger.exception(f"Twitter scrape error: {e}")
-        await msg_ref.edit_text(f"❌ {friendly_error(e, 'twitter')}\nToken dikembalikan.")
+        status_txt = f"⏳ *Scraping Twitter/X...*\n🔑 Keyword: {esc_md(keyword)}\n📊 Target: {limit} data"
+        if is_edit:
+            await edit_safe_md(query_or_msg, status_txt, parse_mode=ParseMode.MARKDOWN)
+            msg_ref = query_or_msg.message
+        else:
+            msg_ref = await reply_safe_md(query_or_msg, status_txt, parse_mode=ParseMode.MARKDOWN)
+
+        try:
+            loop = asyncio.get_running_loop()
+            if is_multi:
+                result = await loop.run_in_executor(None, lambda: scrape_twitter_multi(is_multi, limit, years_back=years, uid=uid))
+            else:
+                result = await loop.run_in_executor(None, lambda: scrape_twitter(keyword, limit, years_back=years, uid=uid))
+
+            if not result["success"]:
+                refund_tokens(uid, needed, "twitter")
+                await edit_safe_md(msg_ref, f"❌ {friendly_error(result.get('message'), 'twitter')}\n\nToken dikembalikan.", parse_mode=None)
+                return
+
+            _got   = result.get("count", 0)
+            actual_cost = calculate_tokens_needed(_got)
+            if actual_cost < needed:
+                refund_tokens(uid, needed - actual_cost, "twitter")
+            record_scrape_history(uid, keyword, limit, extra=years)
+            record_scrape_log(uid, "", "", "twitter", keyword, limit, _got, actual_cost, True)
+            await _send_ketengan_result(
+                msg_ref, context, uid, "twitter", keyword, limit, result, actual_cost,
+                extra_lines=[f"📅 *Periode:* {esc_md(result.get('date_label', 'Semua waktu'))}"]
+            )
+        except Exception as e:
+            refund_tokens(uid, needed, "twitter")
+            logger.exception(f"Twitter scrape error: {e}")
+            await edit_safe_md(msg_ref, f"❌ {friendly_error(e, 'twitter')}\nToken dikembalikan.", parse_mode=None)
+    finally:
+        release_user_job(f"scrape:{bot_type}", uid)
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -3541,25 +3607,29 @@ async def handle_document_upload(update: Update, context: ContextTypes.DEFAULT_T
         if ext not in [".csv", ".xlsx", ".tsv"]:
             await update.message.reply_text("❌ Kirim file berformat CSV atau XLSX."); return
 
+        if not try_acquire_user_job(f"exec:{bot_type_doc}", uid, ttl=300.0):
+            await update.message.reply_text("⏳ Pembuatan Executive Summary sebelumnya masih berjalan."); return
+        context.user_data.pop("exec_step", None)
         msg_ref = await update.message.reply_text("⏳ *Mengunduh & memproses file...*", parse_mode=ParseMode.MARKDOWN)
         tmp_path = os.path.join(OUTPUT_DIR, f"exec_upload_{uid}_{int(time.time())}{ext}")
         try:
+            loop     = asyncio.get_running_loop()
             tg_file  = await doc.get_file()
             await tg_file.download_to_drive(tmp_path)
 
             if ext in [".csv", ".tsv"]:
                 sep = "\t" if ext == ".tsv" else None
-                df  = pd.read_csv(tmp_path, sep=sep, engine="python", on_bad_lines="skip")
+                df  = await loop.run_in_executor(None, lambda: pd.read_csv(tmp_path, sep=sep, engine="python", on_bad_lines="skip"))
             else:
-                df = pd.read_excel(tmp_path)
+                df  = await loop.run_in_executor(None, pd.read_excel, tmp_path)
 
             if df.empty:
                 await edit_safe_md(msg_ref, "❌ File kosong.", parse_mode=None); return
 
             raw_kw  = context.user_data.get("exec_keyword", os.path.splitext(fname)[0])
             keyword = sanitize_filename(raw_kw, default="data", max_len=40)
-            charts  = generate_charts(df, keyword, "upload", OUTPUT_DIR)
-            pdf     = generate_news_pdf(df, keyword, charts, OUTPUT_DIR)
+            charts  = await loop.run_in_executor(None, generate_charts, df, keyword, "upload", OUTPUT_DIR)
+            pdf     = await loop.run_in_executor(None, generate_news_pdf, df, keyword, charts, OUTPUT_DIR)
 
             ok, msg_tok = deduct_flat_tokens(uid, EXEC_SUMMARY_TOKEN_COST, bot_type_doc)
             if not ok:
@@ -3581,11 +3651,11 @@ async def handle_document_upload(update: Update, context: ContextTypes.DEFAULT_T
             if pdf and os.path.exists(pdf):
                 with open(pdf, "rb") as f:
                     await update.message.reply_document(document=f, filename=os.path.basename(pdf), caption="📊 Executive Summary PDF")
-            context.user_data.pop("exec_step", None)
         except Exception as e:
             logger.exception(f"Exec summary error: {e}")
             await edit_safe_md(msg_ref, f"❌ {friendly_error(e)}", parse_mode=None)
         finally:
+            release_user_job(f"exec:{bot_type_doc}", uid)
             try:
                 if os.path.exists(tmp_path):
                     os.remove(tmp_path)
@@ -3636,18 +3706,26 @@ async def handle_document_upload(update: Update, context: ContextTypes.DEFAULT_T
 # ── Callback country ────────────────────────────────────────────────
 async def cb_country(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
+    if not claim_callback(query, scope="ketengan:country", ttl=2.0):
+        try: await query.answer()
+        except Exception: pass
+        return
     await query.answer()
     parts = query.data.split(":")
     cid   = int(parts[1]) if len(parts) > 1 else 1
     context.user_data["selected_country_id"] = cid
-    await query.edit_message_text(text=f"🌍 Negara dipilih: {COUNTRY_OPTIONS.get(cid, {}).get('name', 'Indonesia')}")
+    await edit_safe_md(query, f"🌍 Negara dipilih: {COUNTRY_OPTIONS.get(cid, {}).get('name', 'Indonesia')}", parse_mode=None)
 
 # ── Stub cancel ─────────────────────────────────────────────────────
 async def scrape_cancel_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
+    if not claim_callback(query, scope="ketengan:cancel", ttl=2.0):
+        try: await query.answer()
+        except Exception: pass
+        return
     await query.answer()
     context.user_data.clear()
-    await query.edit_message_text("❌ Dibatalkan. Ketik /menu untuk mulai lagi.")
+    await edit_safe_md(query, "❌ Dibatalkan. Ketik /menu untuk mulai lagi.", parse_mode=None)
 
 print("✅ Full handler siap!")
 print("   ✅ menu_scrape       → tampilkan media list")
@@ -3670,7 +3748,17 @@ nest_asyncio.apply()
 
 def build_app(token: str, bot_label: str, bot_type: str) -> Application:
     """Bangun Application dengan semua handler, disesuaikan per tipe bot."""
-    app = ApplicationBuilder().token(token).build()
+    app = (
+        ApplicationBuilder()
+        .token(token)
+        .concurrent_updates(True)
+        .connect_timeout(20)
+        .read_timeout(25)
+        .write_timeout(25)
+        .get_updates_read_timeout(30)
+        .pool_timeout(30)
+        .build()
+    )
     app.bot_data["bot_label"] = bot_label
     app.bot_data["bot_type"]  = bot_type   # "news" | "tiktok" | "twitter" | "instagram"
 
@@ -3738,7 +3826,7 @@ def build_app(token: str, bot_label: str, bot_type: str) -> Application:
 async def start_app(app: Application, idx: int, label: str, bot_type: str) -> None:
     await app.initialize()
     await app.start()
-    await app.updater.start_polling(poll_interval=2, timeout=30, drop_pending_updates=True)
+    await app.updater.start_polling(poll_interval=0.1, timeout=30, drop_pending_updates=True)
     me = await app.bot.get_me()
     print(f"  ✅ Bot #{idx} [{label} / {bot_type}] → @{me.username}")
 
@@ -3756,6 +3844,10 @@ async def main():
 
     if not TELEGRAM_BOT_TOKENS:
         raise ValueError("TELEGRAM_BOT_TOKENS kosong! Isi token di Cell 2.")
+
+    if not acquire_instance_lock(f"ketengan_{target_bot}", lock_dir=os.path.join(_here, "data")):
+        print(f"⚠️ Instance bot [{target_bot}] sudah berjalan! Hentikan proses lama dulu agar tidak bentrok/double.")
+        return
 
     # Pastikan panjang BOT_TYPES = TELEGRAM_BOT_TOKENS
     labels = list(BOT_LABELS)

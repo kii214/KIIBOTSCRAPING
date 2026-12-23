@@ -1,7 +1,8 @@
+import asyncio
 import datetime
 import logging
-import re
 import os
+import re
 import sys
 from pathlib import Path
 from telegram.error import NetworkError, TimedOut, RetryAfter
@@ -18,7 +19,15 @@ _root_dir = str(Path(__file__).resolve().parent.parent)
 if _root_dir not in sys.path:
     sys.path.insert(0, _root_dir)
 from free_scrapers.data_formatter import esc_md  # noqa: E402
-from free_scrapers.tg_helpers import edit_safe_md, reply_safe_md, send_safe_md  # noqa: E402
+from free_scrapers.tg_helpers import (  # noqa: E402
+    acquire_instance_lock,
+    check_rate_limit,
+    claim_callback,
+    edit_safe_md,
+    reply_safe_md,
+    send_safe_md,
+    should_notify_cooldown,
+)
 
 # Pastikan direktori logs ada sebelum FileHandler dibuat
 os.makedirs("logs", exist_ok=True)
@@ -44,6 +53,8 @@ ADMIN_GROUP_ID = config.ADMIN_GROUP_CHAT_ID or (config.ADMIN_IDS[0] if config.AD
 async def start_cs(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     uid = user.id
+    if not check_rate_limit("cs:start", uid, cooldown=2.0):
+        return
 
     # Cek Tier user
     user_data = crud.get_user_subscription(uid)
@@ -212,12 +223,15 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # Jika dia mau lapor, klik tombol Handoff Human.
 
     # Ambil history percakapan sebelumnya
+    if not check_rate_limit("cs:ai", uid, cooldown=0.8):
+        return
     history = context.user_data.get("history", [])
 
     # Typing action agar terasa natural
     await context.bot.send_chat_action(chat_id=update.effective_chat.id, action='typing')
 
-    jawaban_ai = get_ai_response(pesan, tier, uname, history)
+    loop = asyncio.get_running_loop()
+    jawaban_ai = await loop.run_in_executor(None, get_ai_response, pesan, tier, uname, history)
     # Guard: jika AI offline / semua key habis, jawaban_ai bisa None
     if not jawaban_ai:
         jawaban_ai = (
@@ -241,6 +255,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
+    if not claim_callback(query, scope="cs:cb", ttl=3.0):
+        try:
+            await query.answer()
+        except Exception:
+            pass
+        return
     await query.answer()
 
     user = query.from_user
@@ -821,8 +841,11 @@ async def check_unclaimed_tickets(context: ContextTypes.DEFAULT_TYPE):
     if not ADMIN_GROUP_ID:
         return
 
+    ping_cooldown = max(600.0, float(config.TICKET_UNCLAIMED_PING_MINUTES) * 60.0)
     unclaimed = crud.get_unclaimed_tickets_older_than(config.TICKET_UNCLAIMED_PING_MINUTES)
     for ticket in unclaimed:
+        if not should_notify_cooldown("cs_unclaimed_ping", ticket.ticket_id, cooldown=ping_cooldown):
+            continue
         try:
             admin_tags = " ".join([f"[Admin](tg://user?id={ad})" for ad in config.ADMIN_IDS])
             preview = (ticket.message[:100] + "...") if len(ticket.message) > 100 else ticket.message
@@ -853,6 +876,8 @@ async def check_unclaimed_tickets(context: ContextTypes.DEFAULT_TYPE):
     # Tambahan: Cek tiket yang sudah diklaim tapi admin lupa balas
     forgotten = crud.get_forgotten_tickets(config.TICKET_UNCLAIMED_PING_MINUTES)
     for ticket in forgotten:
+        if not should_notify_cooldown("cs_forgotten_ping", ticket.ticket_id, cooldown=ping_cooldown):
+            continue
         try:
             admin_alias = config.AGENT_ALIASES.get(ticket.assigned_admin_id, f"Admin {ticket.assigned_admin_id}")
             admin_mention = f"[Admin](tg://user?id={ticket.assigned_admin_id})"
@@ -1026,14 +1051,19 @@ def main():
     if not config.BOT_TOKEN_CS_PREMIUM:
         logger.error("BOT_TOKEN_CS_PREMIUM belum diset di .env")
         return
-        
+
+    if not acquire_instance_lock("kiibot_cs", lock_dir=os.path.join(_root_dir, "data")):
+        logger.warning("⚠️ Bot CS sudah berjalan di proses lain. Keluar agar tidak bentrok/double.")
+        return
+
     application = (
         Application.builder()
         .token(config.BOT_TOKEN_CS_PREMIUM)
-        .connect_timeout(30)
-        .read_timeout(30)
-        .write_timeout(30)
-        .get_updates_read_timeout(45)   # Toleransi lebih besar untuk long-polling
+        .concurrent_updates(True)
+        .connect_timeout(20)
+        .read_timeout(25)
+        .write_timeout(25)
+        .get_updates_read_timeout(30)   # Toleransi lebih besar untuk long-polling
         .pool_timeout(30)
         .build()
     )
@@ -1075,8 +1105,9 @@ def main():
     application.run_polling(
         allowed_updates=Update.ALL_TYPES,
         drop_pending_updates=True,   # Buang update lama saat restart
+        poll_interval=0.1,
         timeout=30,
-        read_timeout=45,
+        read_timeout=35,
     )
 
 if __name__ == '__main__':
