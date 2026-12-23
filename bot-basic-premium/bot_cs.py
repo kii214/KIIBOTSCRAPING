@@ -1107,7 +1107,6 @@ def main():
         drop_pending_updates=True,   # Buang update lama saat restart
         poll_interval=0.1,
         timeout=30,
-        read_timeout=35,
     )
 
 if __name__ == '__main__':
