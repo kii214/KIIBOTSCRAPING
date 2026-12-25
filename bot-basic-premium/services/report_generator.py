@@ -407,6 +407,28 @@ def generate_pdf_report(df, keyword, tier="basic", lang="id", output_dir="./outp
         logger.warning("[PDF] AI Insights kosong — menggunakan fallback.")
         ai_insights = {}
 
+    # ── Render PDF Modern (HTML/CSS -> Playwright Chromium) ─────────────────
+    try:
+        _root_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        if _root_dir not in sys.path:
+            sys.path.insert(0, _root_dir)
+        from free_scrapers.html_report import generate_modern_pdf
+
+        plat_hint = "instagram" if is_ig else ("twitter" if is_twitter else "")
+        modern_path = generate_modern_pdf(
+            df_raw,
+            keyword=keyword,
+            output_dir=output_dir,
+            tier=tier,
+            platform=plat_hint,
+            ai_insights=ai_insights,
+        )
+        if modern_path and os.path.exists(modern_path):
+            logger.info(f"[PDF] Modern HTML report selesai: {modern_path}")
+            return modern_path
+    except Exception as _mod_err:
+        logger.warning(f"[PDF] Modern HTML renderer gagal, fallback ke FPDF: {_mod_err}")
+
     # ── Kalkulasi Metrik ─────────────────────────────────────────────────────
     total_eng = 0; total_like = 0; uniq_src = 0; avg_eng = 0; status_perf = "STABLE"
     if is_ig:
