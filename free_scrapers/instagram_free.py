@@ -16,6 +16,16 @@ logger = logging.getLogger("unified")
 def _build_instaloader():
     import instaloader
 
+    class _FastFailRateController(instaloader.RateController):
+        """Hindari hang lama saat IG mengembalikan 429 pada mode anonim."""
+        def sleep(self, secs: float):
+            if secs > 5:
+                raise RuntimeError(f"Instagram rate limit (429), diminta tunggu {int(secs)}s.")
+            time.sleep(secs)
+
+        def handle_429(self, query_type: str) -> None:
+            raise RuntimeError("Instagram rate limit (429) — perlu login/session IG atau kuota Apify.")
+
     L = instaloader.Instaloader(
         download_pictures=False,
         download_videos=False,
@@ -25,8 +35,9 @@ def _build_instaloader():
         save_metadata=False,
         compress_json=False,
         quiet=True,
-        max_connection_attempts=2,
-        request_timeout=20.0,
+        max_connection_attempts=1,
+        request_timeout=15.0,
+        rate_controller=lambda ctx: _FastFailRateController(ctx),
     )
 
     proxy = get_proxy_url()

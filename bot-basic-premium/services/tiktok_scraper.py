@@ -18,7 +18,7 @@ for _p in (str(_root_dir), str(_bp_dir)):
         sys.path.insert(0, _p)
 
 import config  # noqa: E402
-from free_scrapers.common import get_scraper_mode, should_prefer_free  # noqa: E402
+from free_scrapers.common import get_scraper_mode  # noqa: E402
 from free_scrapers.data_formatter import clean_and_structure_df, export_clean_csv  # noqa: E402
 from free_scrapers.tiktok_free import scrape_tiktok_free  # noqa: E402
 
@@ -159,7 +159,18 @@ def _apify_tiktok_fetch(scrape_type: str, keyword: str, limit: int, max_retry: i
 def _hybrid_tiktok_fetch(scrape_type: str, keyword: str, limit: int) -> dict:
     mode = get_scraper_mode()
     has_token = bool(config.APIFY_TOKEN_TT)
-    prefer_free = should_prefer_free(limit, has_token, mode)
+    # yt-dlp sangat akurat & cepat untuk TikTok profile (>100 item).
+    # Untuk hashtag & trending, Apify jauh lebih akurat dan tidak terkena captcha TikTok.
+    if mode == "free":
+        prefer_free = True
+    elif mode == "apify":
+        prefer_free = False
+    elif not has_token:
+        prefer_free = True
+    elif scrape_type == "profile":
+        prefer_free = True
+    else:
+        prefer_free = False
 
     if prefer_free:
         res = scrape_tiktok_free(scrape_type, keyword, limit)

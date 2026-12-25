@@ -51,15 +51,23 @@ def _build_twitter_url(item: dict) -> str:
         v = str(item.get(field, "") or "")
         if v.startswith("http") and ("x.com" in v or "twitter.com" in v) and "/status/" in v:
             return v.split("?")[0]
-    tweet_id = str(item.get("id", "") or item.get("id_str", "") or item.get("tweetId", "")).strip()
+    tweet_id = str(
+        item.get("tweet_id", "")
+        or item.get("id", "")
+        or item.get("id_str", "")
+        or item.get("tweetId", "")
+    ).strip()
     author = item.get("author") or {}
+    user_info = item.get("user_info") or {}
     username = (
         author.get("userName")
         or author.get("name")
         or item.get("screen_name")
         or item.get("userName")
+        or user_info.get("screen_name")
+        or item.get("user", {}).get("screen_name", "")
         or ""
-    ).strip()
+    ).strip().lstrip("@")
     if tweet_id and username:
         return f"https://x.com/{username}/status/{tweet_id}"
     v = str(item.get("url", "") or "")

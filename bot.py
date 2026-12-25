@@ -848,13 +848,26 @@ def _build_twitter_url(item: dict) -> str:
         v = str(item.get(field, "") or "")
         if v.startswith("http") and ("x.com" in v or "twitter.com" in v) and "/status/" in v:
             return v.split("?")[0]
-    tweet_id = str(item.get("id","") or item.get("id_str","") or item.get("tweetId","")).strip()
-    author   = item.get("author") or {}
-    username = (author.get("userName") or author.get("name") or
-                item.get("screen_name") or item.get("userName") or "").strip()
+    tweet_id = str(
+        item.get("tweet_id", "")
+        or item.get("id", "")
+        or item.get("id_str", "")
+        or item.get("tweetId", "")
+    ).strip()
+    author    = item.get("author") or {}
+    user_info = item.get("user_info") or {}
+    username  = (
+        author.get("userName")
+        or author.get("name")
+        or item.get("screen_name")
+        or item.get("userName")
+        or user_info.get("screen_name")
+        or item.get("user", {}).get("screen_name", "")
+        or ""
+    ).strip().lstrip("@")
     if tweet_id and username:
         return f"https://x.com/{username}/status/{tweet_id}"
-    v = str(item.get("url","") or "")
+    v = str(item.get("url", "") or "")
     return v.split("?")[0] if v.startswith("http") else v
 
 def parse_twitter_data(items, keyword=""):
@@ -1139,7 +1152,19 @@ def _apify_tiktok_fetch(scrape_type, keyword, limit, max_retry=2):
 def _hybrid_tiktok_fetch(scrape_type, keyword, limit):
     mode = get_scraper_mode()
     has_token = bool(APIFY_TOKEN_TIKTOK)
-    if should_prefer_free(limit, has_token, mode):
+    # yt-dlp sangat akurat & cepat untuk TikTok profile (>100 item).
+    # Untuk hashtag & trending, Apify jauh lebih akurat dan tidak terkena captcha TikTok.
+    if mode == "free":
+        prefer_free = True
+    elif mode == "apify":
+        prefer_free = False
+    elif not has_token:
+        prefer_free = True
+    elif scrape_type == "profile":
+        prefer_free = True
+    else:
+        prefer_free = False
+    if prefer_free:
         fr_res = scrape_tiktok_free(scrape_type, keyword, limit)
         if fr_res.get("success") and fr_res.get("items"):
             return fr_res
