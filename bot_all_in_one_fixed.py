@@ -1270,7 +1270,10 @@ def normalize_df(df):
     return df
 
 def _is_instagram_df(df):
-    return "_engagement" in df.columns or ("caption" in df.columns and "like_count" in df.columns)
+    cols = set(df.columns)
+    if "post_url" in cols or ("caption" in cols and "video_url" not in cols and "keyword_source" not in cols):
+        return True
+    return False
 
 def _get_media_name(sumber):
     for m in ["Kompas","Detik","CNN Indonesia","Tempo","Liputan6","Tribunnews","Antara","Okezone","Republika","Bisnis","Google News"]:
